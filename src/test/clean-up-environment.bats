@@ -15,7 +15,11 @@ setup() {
   export ENVIRONMENT="run-omg"
   export ENVIRONMENT_TYPE="env"
   CLEANUP="${TEST_RUN_BASE}/work/cleanup"
+  CLUSTER="${TEST_RUN_BASE}/work/mock-k-cluster"
   printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n' > "${TEST_RUN_BASE}/work/manifests/api/deployment.yaml"
+  # The policy validate-container would have extracted
+  mkdir -p "${CLEANUP}" "${CLUSTER}/namespace"
+  printf 'apiVersion: kaptain.org/1.39\nkind: kubernetes-run-environment\nspec:\n  main:\n    environment:\n      cleanUp:\n        policy: dryrun\n' > "${CLEANUP}/cleanup-policy.yaml"
 }
 
 teardown() {
@@ -31,11 +35,19 @@ teardown() {
   [ "$(<"${CLEANUP}/declared")" = "Deployment|apps|api|api/deployment.yaml" ]
 }
 
-@test "clean-up-environment removes nothing yet" {
+@test "clean-up-environment cleans up our namespace from what it laid out" {
+  printf '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api"},"spec":{}}' > "${CLUSTER}/namespace/Deployment-api"
+  printf '{"apiVersion":"v1","kind":"Service","metadata":{"name":"left-behind"},"spec":{}}' > "${CLUSTER}/namespace/Service-left-behind"
   run clean-up-environment
   [ "$status" -eq 0 ]
-  run grep -v -- "^api-resources " "${TEST_RUN_BASE}/work/k-commands.log"
-  [ "$status" -eq 1 ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "INFO: Clean up would remove (dry run):
+  Service left-behind" ]
+}
+
+@test "clean-up-environment runs its steps in order: preparation, then our namespace" {
+  run clean-up-environment
+  [ "$status" -eq 0 ]
+  [ "$(cut -d' ' -f1 "${TEST_RUN_BASE}/work/k-commands.log" | uniq | tr '\n' ' ')" = "api-resources get " ]
 }
 
 @test "clean-up-environment stops, with its exit code, at a step that fails" {
@@ -46,4 +58,6 @@ MOCK
   chmod +x "${TEST_MOCK_BIN}/clean-up-preparation"
   run clean-up-environment
   [ "$status" -eq 50 ]
+  run grep -- "^get " "${TEST_RUN_BASE}/work/k-commands.log"
+  [ "$status" -ne 0 ]
 }

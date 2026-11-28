@@ -808,10 +808,21 @@ job_among_the_fixtures() {
   [[ "$output" == *"Deployment error during 'Running postdeploy jobs'"* ]]
 }
 
-@test "deploy runs the real clean up, which lays out what the cluster serves and what is declared" {
+@test "deploy runs the real clean up against what it declared, by the policy it was built with" {
   rm "${TEST_MOCK_BIN}/clean-up-environment"
+  # The policy validate-container would have extracted, were it not a mock here
+  mkdir -p "${TEST_RUN_BASE}/work/cleanup" "${TEST_RUN_BASE}/work/mock-k-cluster/namespace"
+  printf 'apiVersion: kaptain.org/1.39\nkind: kubernetes-run-environment\nspec:\n  main:\n    environment:\n      cleanUp:\n        policy: dryrun\n' \
+    > "${TEST_RUN_BASE}/work/cleanup/cleanup-policy.yaml"
+  printf '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"my-app"},"spec":{}}' \
+    > "${TEST_RUN_BASE}/work/mock-k-cluster/namespace/Deployment-my-app"
+  printf '{"apiVersion":"v1","kind":"Service","metadata":{"name":"left-behind"},"spec":{}}' \
+    > "${TEST_RUN_BASE}/work/mock-k-cluster/namespace/Service-left-behind"
   run deploy
   [ "$status" -eq 0 ]
+  [[ "$output" == *"Clean up would remove (dry run):
+  Service left-behind"* ]]
+  [[ "$output" != *"Deployment my-app"* ]]
   [[ "$output" == *"Deployment complete"* ]]
   grep -qxF "Deployment|apps|deployments.apps|namespaced|true" "${TEST_RUN_BASE}/work/cleanup/eligible-namespaced"
   grep -qxF "Deployment|apps|my-app|deployment.yaml" "${TEST_RUN_BASE}/work/cleanup/declared-namespaced"

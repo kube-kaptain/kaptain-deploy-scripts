@@ -198,6 +198,46 @@ if [[ "$1" == "api-resources" ]]; then
   exit 0
 fi
 
+# get <kind>,<kind>,... -o json: everything in the namespace, which is what a
+# test put in mock-k-cluster/namespace, one JSON object to a file. What
+# clean-up-namespaced asks; the stability check's own ask is answered above.
+if [[ "$1" == "get" && "$2" == *","* && "$3 $4" == "-o json" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/namespace-fails" ]]; then
+    echo "Error from server (Forbidden): cannot list resource in the namespace" >&2
+    exit 1
+  fi
+  printf '{"apiVersion":"v1","kind":"List","items":['
+  separator=""
+  for live_file in "${RUN_BASE_PATH}/work/mock-k-cluster/namespace"/*; do
+    [[ -f "${live_file}" ]] || continue
+    printf '%s%s' "${separator}" "$(<"${live_file}")"
+    separator=","
+  done
+  printf ']}\n'
+  exit 0
+fi
+
+# get persistentvolume <name> -o json: a volume a test put in
+# mock-k-cluster/volumes, or NotFound
+if [[ "$1" == "get" && "$2" == "persistentvolume" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/volumes/$3" ]]; then
+    cat "${RUN_BASE_PATH}/work/mock-k-cluster/volumes/$3"
+    exit 0
+  fi
+  echo "Error from server (NotFound): persistentvolumes \"$3\" not found" >&2
+  exit 1
+fi
+
+# delete <resource> <name>: works, unless a test said that name will not go
+if [[ "$1" == "delete" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/delete-fails/$3" ]]; then
+    echo "error: timed out waiting for the condition on $2/$3" >&2
+    exit 1
+  fi
+  echo "$2 \"$3\" deleted"
+  exit 0
+fi
+
 # Return empty for jsonpath queries (oci-images)
 if [[ "$*" == *"-o jsonpath"* ]] || [[ "$*" == *"-o go-template"* ]]; then
   exit 0

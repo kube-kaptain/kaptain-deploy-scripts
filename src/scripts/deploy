@@ -211,6 +211,9 @@ Use an appropriate base image and build process!"
 fi
 validate-environment
 validate-container
+# The files naming the kinds clean up never looks at are read once the deploy
+# is live, so they are checked now
+validate-clean-up-exclusions
 
 # Token name and delimiter styles must be set in the image by the build
 if ! validate_token_styles; then
@@ -351,9 +354,16 @@ if [[ ${monitor_outcome} -ne 0 ]]; then
   fails_with "${monitor_outcome}"
 fi
 
+# With everything declared up and stable, clean up: what is there and no
+# longer declared goes. A phase of its own, and a step of it that fails fails
+# the deploy.
+change_phase true "Cleaning up"
+run clean-up-environment
+
 # After everything else is in and stable: the postdeploy Jobs, waited for
 # unless they say not to. One that fails fails the deploy, with the rest of it
 # live.
+change_phase true "Running postdeploy jobs"
 run apply-jobs postdeploy
 # TODO apply in a more sophisticated way
 # TODO clean up stuff we don't have declared - leave the environment exactly as declared

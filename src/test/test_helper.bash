@@ -44,6 +44,7 @@ install_mock_k() {
   serve_discovery /apis/apps/v1 Deployment StatefulSet DaemonSet
   serve_discovery /apis/batch/v1 Job CronJob
   serve_discovery /apis/apiextensions.k8s.io/v1 CustomResourceDefinition
+  serve_api_resources
 
   cat > "${TEST_MOCK_BIN}/k-standard" << 'MOCK'
 #!/usr/bin/env bash
@@ -177,6 +178,23 @@ if [[ "$*" == "get deployments,statefulsets,daemonsets,jobs,pods -o json" ]]; th
     separator=","
   done
   printf ']}\n'
+  exit 0
+fi
+
+# api-resources: what clean-up-preparation asks. Every kind the cluster
+# serves, as kubectl lists them, and with --verbs=list,delete -o name the names
+# of those that can be listed and deleted. Both are what serve_api_resources
+# and also_serves have written.
+if [[ "$1" == "api-resources" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-fails" ]]; then
+    echo "error: unable to retrieve the complete list of server APIs" >&2
+    exit 1
+  fi
+  if [[ "$*" == *"-o name"* ]]; then
+    cat "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-deletable"
+  else
+    cat "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources"
+  fi
   exit 0
 fi
 
@@ -441,6 +459,67 @@ MOCK
   chmod +x "${TEST_MOCK_BIN}/k"
 }
 
+# What the cluster answers api-resources with: a fair spread of kinds, as
+# kubectl prints them, short names missing where a kind has none. tokenreviews
+# is the one that cannot be listed and deleted.
+serve_api_resources() {
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  cat > "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources" << 'RESOURCES'
+configmaps                  cm         v1                             true    ConfigMap
+endpoints                   ep         v1                             true    Endpoints
+events                      ev         v1                             true    Event
+namespaces                  ns         v1                             false   Namespace
+nodes                       no         v1                             false   Node
+persistentvolumeclaims      pvc        v1                             true    PersistentVolumeClaim
+persistentvolumes           pv         v1                             false   PersistentVolume
+pods                        po         v1                             true    Pod
+secrets                                v1                             true    Secret
+serviceaccounts             sa         v1                             true    ServiceAccount
+services                    svc        v1                             true    Service
+customresourcedefinitions   crd,crds   apiextensions.k8s.io/v1        false   CustomResourceDefinition
+daemonsets                  ds         apps/v1                        true    DaemonSet
+deployments                 deploy     apps/v1                        true    Deployment
+replicasets                 rs         apps/v1                        true    ReplicaSet
+statefulsets                sts        apps/v1                        true    StatefulSet
+tokenreviews                           authentication.k8s.io/v1       false   TokenReview
+cronjobs                    cj         batch/v1                       true    CronJob
+jobs                                   batch/v1                       true    Job
+leases                                 coordination.k8s.io/v1         true    Lease
+endpointslices                         discovery.k8s.io/v1            true    EndpointSlice
+events                      ev         events.k8s.io/v1               true    Event
+ingresses                   ing        networking.k8s.io/v1           true    Ingress
+clusterrolebindings                    rbac.authorization.k8s.io/v1   false   ClusterRoleBinding
+clusterroles                           rbac.authorization.k8s.io/v1   false   ClusterRole
+rolebindings                           rbac.authorization.k8s.io/v1   true    RoleBinding
+roles                                  rbac.authorization.k8s.io/v1   true    Role
+RESOURCES
+  printf '%s\n' configmaps endpoints events namespaces nodes persistentvolumeclaims persistentvolumes pods secrets \
+    serviceaccounts services customresourcedefinitions.apiextensions.k8s.io daemonsets.apps deployments.apps \
+    replicasets.apps statefulsets.apps cronjobs.batch jobs.batch leases.coordination.k8s.io \
+    endpointslices.discovery.k8s.io events.events.k8s.io ingresses.networking.k8s.io \
+    clusterrolebindings.rbac.authorization.k8s.io clusterroles.rbac.authorization.k8s.io \
+    rolebindings.rbac.authorization.k8s.io roles.rbac.authorization.k8s.io \
+    > "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-deletable"
+}
+
+# One more kind the cluster serves: its resource name, its apiVersion, whether
+# it is namespaced (true or false) and its kind. It can be listed and deleted
+# unless ALSO_SERVED_DELETABLE=false is in front.
+also_serves() {
+  local name="$1"
+  local api_version="$2"
+  local namespaced="$3"
+  local kind="$4"
+  printf '%s   %s   %s   %s\n' "${name}" "${api_version}" "${namespaced}" "${kind}" >> "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources"
+  if [[ "${ALSO_SERVED_DELETABLE:-true}" == "true" ]]; then
+    local group=""
+    if [[ "${api_version}" == */* ]]; then
+      group=".${api_version%%/*}"
+    fi
+    echo "${name}${group}" >> "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-deletable"
+  fi
+}
+
 # Make a group/version answer discovery with the given kinds. Path is as the
 # API serves it: /api/v1 for core, /apis/<group>/<version> for the rest.
 serve_discovery() {
@@ -629,6 +708,18 @@ echo "monitor-environment" >> "\${RUN_BASE_PATH}/work/k-commands.log"
 exit ${exit_code}
 MOCK
   chmod +x "${TEST_MOCK_BIN}/monitor-environment"
+}
+
+# A clean-up-environment that does nothing and succeeds, or exits with the code
+# given. It writes its name to the k log, so a test can tell what it came after.
+install_mock_clean_up_environment() {
+  local exit_code="${1:-0}"
+  cat > "${TEST_MOCK_BIN}/clean-up-environment" << MOCK
+#!/usr/bin/env bash
+echo "clean-up-environment" >> "\${RUN_BASE_PATH}/work/k-commands.log"
+exit ${exit_code}
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/clean-up-environment"
 }
 
 install_mock_notify_images_changed() {

@@ -13,6 +13,7 @@ setup() {
   install_mock_scan_images
   install_mock_notify_images_changed
   install_mock_monitor_environment
+  install_mock_clean_up_environment
   copy_fixture_manifests
   copy_fixture_templates
   copy_fixture_secrets
@@ -745,6 +746,75 @@ job_among_the_fixtures() {
   [ "$status" -eq 2 ]
   [[ "$output" == *"Unexpected issue in 'monitor-environment', please report upstream."* ]]
   [[ "$output" != *"Deployment complete"* ]]
+}
+
+# Clean up
+
+@test "deploy fails before it prepares or applies anything when a file of kinds clean up never looks at is wrong" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  export CLEAN_UP_EXCLUDED_KINDS_DIR="${TEST_RUN_BASE}/excluded-kinds"
+  mkdir -p "${CLEAN_UP_EXCLUDED_KINDS_DIR}"
+  echo "Secret||ours" > "${CLEAN_UP_EXCLUDED_KINDS_DIR}/default.txt"
+  run deploy
+  [ "$status" -eq 53 ]
+  [[ "$output" == *"Secret is decided by clean up itself and cannot be named here"* ]]
+  [[ "$output" == *"Deployment error during 'Pre-validation'"* ]]
+  [ ! -e "${K_LOG}" ]
+  [ ! -e "${TEST_RUN_BASE}/work/manifests/deployment.yaml" ]
+}
+
+@test "deploy cleans up once the environment is stable and before the postdeploy jobs" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  local stages="${TEST_RUN_BASE}/work/stages"
+  job_among_the_fixtures postdeploy-job-announce.yaml
+  job_ends "${stages}/postdeploy/postdeploy-job-announce.yaml" Complete
+  run deploy
+  [ "$status" -eq 0 ]
+  local checked cleaned after
+  checked=$(line_of "^monitor-environment$")
+  cleaned=$(line_of "^clean-up-environment$")
+  after=$(line_of "-R -f ${stages}/postdeploy")
+  [ "${checked}" -lt "${cleaned}" ]
+  [ "${cleaned}" -lt "${after}" ]
+}
+
+@test "deploy does not clean up an environment that is not stable" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  install_mock_monitor_environment 64
+  run deploy
+  [ "$status" -eq 64 ]
+  run grep -- "^clean-up-environment$" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy fails, and runs no postdeploy jobs, when a clean up step fails" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  install_mock_clean_up_environment 50
+  job_among_the_fixtures postdeploy-job-announce.yaml
+  run deploy
+  [ "$status" -eq 50 ]
+  [[ "$output" == *"Deployment error during 'Cleaning up'"* ]]
+  [[ "$output" != *"Deployment complete"* ]]
+  run grep -- "-R -f ${TEST_RUN_BASE}/work/stages/postdeploy" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy reports a failed postdeploy job as failing in its own phase, not during clean up" {
+  local stages="${TEST_RUN_BASE}/work/stages"
+  job_among_the_fixtures postdeploy-job-announce.yaml
+  job_ends "${stages}/postdeploy/postdeploy-job-announce.yaml" Failed
+  run deploy
+  [ "$status" -eq 61 ]
+  [[ "$output" == *"Deployment error during 'Running postdeploy jobs'"* ]]
+}
+
+@test "deploy runs the real clean up, which lays out what the cluster serves and what is declared" {
+  rm "${TEST_MOCK_BIN}/clean-up-environment"
+  run deploy
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Deployment complete"* ]]
+  grep -qxF "Deployment|apps|deployments.apps|namespaced|true" "${TEST_RUN_BASE}/work/cleanup/eligible-namespaced"
+  grep -qxF "Deployment|apps|my-app|deployment.yaml" "${TEST_RUN_BASE}/work/cleanup/declared-namespaced"
 }
 
 @test "deploy outputs elapsed time" {

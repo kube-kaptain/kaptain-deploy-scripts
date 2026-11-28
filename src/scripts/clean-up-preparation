@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# Lay out what every clean up step goes by, in work/cleanup: what the cluster
+# serves, which of that clean up may look at, and what is declared. Nothing
+# here changes the cluster, and nothing is removed.
+#
+# Each file is made from the one before it and all are kept, so how a later
+# step came to its answer can be read back. One line per entry, sorted.
+#
+#   all-api-kinds             every kind the cluster's API serves, as
+#                             <kind>|<api group>|<resource name>|<namespaced or cluster>|<can be listed and deleted>
+#                             The API group is empty for the core group. The
+#                             resource name is what kubectl takes for the kind.
+#   excluded-kinds            the kinds clean up does not look at in the
+#                             ordinary way, same line with the reason and where
+#                             the exclusion comes from added
+#   eligible-namespaced       all-api-kinds, without those: namespaced kinds
+#   eligible-cluster-scoped   all-api-kinds, without those: the rest
+#   declared                  every manifest in work/manifests, as
+#                             <kind>|<api group>|<name>|<file>
+#   declared-namespaced       declared, kinds the cluster says are namespaced
+#   declared-cluster-scoped   declared, the rest
+#
+# A kind is its name and its API group together, never its name alone, so two
+# kinds of the same name in different groups are not taken for each other. The
+# version is left out: the same object is served under several.
+#
+# Excluded, and why:
+#
+#   - Clean up decides about it itself (built in). ConfigMap, Secret and Job
+#     accumulate and have retention rules of their own. Namespace is overseen
+#     separately by a run-platform. CustomResourceDefinition is never removed
+#     for no longer being declared: removing one removes every resource of its
+#     kind in the cluster.
+#   - A file says so. Every *.txt in the excluded kinds dir (see
+#     lib/clean-up.bash) names kinds, or globs of them, that are never looked
+#     at. The one that ships names what is only ever generated: Event,
+#     Endpoints, EndpointSlice and Lease. validate-clean-up-exclusions has
+#     checked them all before the deploy began.
+#   - It cannot be listed and deleted, so there is nothing clean up could do.
+#
+# What the cluster answered is kept as it came, in api-resources.raw and
+# api-resources-deletable.raw.
+set -euo pipefail
+
+base="${RUN_BASE_PATH:-/kd}"
+manifests_dir="${base}/work/manifests"
+cleanup_dir="${base}/work/cleanup"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=src/scripts/lib/clean-up.bash
+source "${SCRIPT_DIR}/lib/clean-up.bash"
+
+all_api_kinds="${cleanup_dir}/all-api-kinds"
+raw="${cleanup_dir}/api-resources"
+excluded_kinds="${cleanup_dir}/excluded-kinds"
+eligible_namespaced="${cleanup_dir}/eligible-namespaced"
+eligible_cluster_scoped="${cleanup_dir}/eligible-cluster-scoped"
+declared="${cleanup_dir}/declared"
+declared_namespaced="${cleanup_dir}/declared-namespaced"
+declared_cluster_scoped="${cleanup_dir}/declared-cluster-scoped"
+
+# A declared manifest, as <kind>|<apiVersion>|<name>|<file>
+# shellcheck disable=SC2016 # A yq expression, not shell
+DECLARED='[.kind // "", .apiVersion // "", .metadata.name // "", filename] | join("|")'
+
+# The API group of an apiVersion: apps for apps/v1, nothing for v1
+group_of() {
+  if [[ "$1" == */* ]]; then
+    printf '%s' "${1%%/*}"
+  fi
+}
+
+# Why clean up decides about a kind itself, or nothing if it does not. Its name
+# and API group.
+built_in_reason() {
+  decided_by_clean_up "$1" "$2" || return 0
+  case "$1" in
+    ConfigMap | Secret | Job)
+      printf 'accumulates, with retention rules of its own in the clean up policy of all environments and run-platforms'
+      ;;
+    Namespace)
+      printf 'removing it removes everything inside it, overseen separately by the run-platform, controlled by its clean up policy'
+      ;;
+    CustomResourceDefinition)
+      printf 'removing it removes every resource of its kind, overseen separately by the run-platform, to be controlled by its clean up policy'
+      ;;
+  esac
+}
+
+mkdir -p "${cleanup_dir}"
+
+shopt -s globstar nullglob
+manifests=("${manifests_dir}"/**/*.yaml)
+shopt -u globstar nullglob
+
+if [[ ${#manifests[@]} -eq 0 ]]; then
+  notify-error "No manifest files found to prepare a clean up for in ${manifests_dir}"
+  exit 43
+fi
+
+# The kinds the files say are never looked at, as <kind>|<api group>|<reason>|<file>,
+# either of the first two perhaps a glob
+excluded_dir="$(clean_up_excluded_kinds_dir)"
+shopt -s nullglob
+excluded_files=("${excluded_dir}"/*.txt)
+shopt -u nullglob
+if [[ ${#excluded_files[@]} -eq 0 ]]; then
+  notify-error "No file of kinds clean up never looks at in ${excluded_dir}, validate-clean-up-exclusions has to pass first"
+  exit 1
+fi
+
+excluded_by_file=()
+for file in "${excluded_files[@]}"; do
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ -n "${line}" && "${line}" != "#"* ]] || continue
+    excluded_by_file+=("${line}|${file##*/}")
+  done < "${file}"
+done
+
+# 1. Everything the cluster serves, and which of it can be listed and deleted
+if ! k api-resources --no-headers > "${raw}.raw" 2> "${cleanup_dir}/api-resources.err"; then
+  notify-error "Could not ask the cluster which kinds it serves - inspect ${cleanup_dir}/api-resources.err"
+  exit 1
+fi
+if ! k api-resources --verbs=list,delete -o name > "${raw}-deletable.raw" 2> "${cleanup_dir}/api-resources.err"; then
+  notify-error "Could not ask the cluster which kinds can be listed and deleted - inspect ${cleanup_dir}/api-resources.err"
+  exit 1
+fi
+rm -f "${cleanup_dir}/api-resources.err"
+
+declare -A deletable=()
+while IFS= read -r resource; do
+  [[ -n "${resource}" ]] || continue
+  deletable["${resource}"]=1
+done < "${raw}-deletable.raw"
+
+# Each line is NAME [SHORTNAMES] APIVERSION NAMESPACED KIND. The short names
+# are missing for many kinds, so the fields are counted from the end.
+: > "${all_api_kinds}.unsorted"
+while read -r -a fields; do
+  count=${#fields[@]}
+  [[ ${count} -ge 4 ]] || continue
+  kind="${fields[count - 1]}"
+  group=$(group_of "${fields[count - 3]}")
+  resource="${fields[0]}${group:+.${group}}"
+  scope="cluster"
+  if [[ "${fields[count - 2]}" == "true" ]]; then
+    scope="namespaced"
+  fi
+  can_delete="false"
+  if [[ -n "${deletable["${resource}"]:-}" ]]; then
+    can_delete="true"
+  fi
+  printf '%s|%s|%s|%s|%s\n' "${kind}" "${group}" "${resource}" "${scope}" "${can_delete}" >> "${all_api_kinds}.unsorted"
+done < "${raw}.raw"
+LC_ALL=C sort "${all_api_kinds}.unsorted" > "${all_api_kinds}"
+rm "${all_api_kinds}.unsorted"
+
+if [[ ! -s "${all_api_kinds}" ]]; then
+  notify-error "The cluster named no kinds at all, which cannot be right - inspect ${raw}.raw"
+  exit 1
+fi
+
+# 2. Without what clean up does not look at in the ordinary way
+: > "${excluded_kinds}"
+: > "${eligible_namespaced}"
+: > "${eligible_cluster_scoped}"
+declare -A scope_of=()
+while IFS='|' read -r kind group resource scope can_delete; do
+  scope_of["${kind}|${group}"]="${scope}"
+  line="${kind}|${group}|${resource}|${scope}|${can_delete}"
+
+  # Built in first, then the first line of a file that names it, then
+  # whether there is anything clean up could do with it at all
+  reason=$(built_in_reason "${kind}" "${group}")
+  excluded_by="built in"
+  if [[ -z "${reason}" ]]; then
+    for entry in ${excluded_by_file[@]+"${excluded_by_file[@]}"}; do
+      IFS='|' read -r kind_glob group_glob file_reason file_name <<< "${entry}"
+      # shellcheck disable=SC2053 # Unquoted on purpose: each may be a glob
+      if [[ "${kind}" == ${kind_glob} && "${group}" == ${group_glob} ]]; then
+        reason="${file_reason}"
+        excluded_by="${file_name}"
+        break
+      fi
+    done
+  fi
+  if [[ -z "${reason}" && "${can_delete}" != "true" ]]; then
+    reason="cannot be listed and deleted"
+    excluded_by="the cluster"
+  fi
+
+  if [[ -n "${reason}" ]]; then
+    printf '%s|%s|%s\n' "${line}" "${reason}" "${excluded_by}" >> "${excluded_kinds}"
+  elif [[ "${scope}" == "namespaced" ]]; then
+    printf '%s\n' "${line}" >> "${eligible_namespaced}"
+  else
+    printf '%s\n' "${line}" >> "${eligible_cluster_scoped}"
+  fi
+done < "${all_api_kinds}"
+
+# 3. Everything declared
+if ! declared_lines=$(yq -N "${DECLARED}" "${manifests[@]}"); then
+  notify-error "Could not read the manifests to see what is declared"
+  exit 1
+fi
+
+: > "${declared}.unsorted"
+while IFS='|' read -r kind api_version name file; do
+  [[ -n "${kind}" ]] || continue
+  printf '%s|%s|%s|%s\n' "${kind}" "$(group_of "${api_version}")" "${name}" "${file#"${manifests_dir}/"}" >> "${declared}.unsorted"
+done <<< "${declared_lines}"
+LC_ALL=C sort "${declared}.unsorted" > "${declared}"
+rm "${declared}.unsorted"
+
+# 4. Declared, by whether the cluster says the kind is namespaced. A declared
+# kind the cluster does not serve should not have got past validation.
+: > "${declared_namespaced}"
+: > "${declared_cluster_scoped}"
+not_served=()
+while IFS='|' read -r kind group name file; do
+  scope="${scope_of["${kind}|${group}"]:-}"
+  if [[ -z "${scope}" ]]; then
+    not_served+=("${file}: ${kind}${group:+ in ${group}}")
+  elif [[ "${scope}" == "namespaced" ]]; then
+    printf '%s|%s|%s|%s\n' "${kind}" "${group}" "${name}" "${file}" >> "${declared_namespaced}"
+  else
+    printf '%s|%s|%s|%s\n' "${kind}" "${group}" "${name}" "${file}" >> "${declared_cluster_scoped}"
+  fi
+done < "${declared}"
+
+if [[ ${#not_served[@]} -gt 0 ]]; then
+  message="Declared kinds this cluster does not serve: ${#not_served[@]}"
+  for entry in "${not_served[@]}"; do
+    message+=$'\n'"  - ${entry}"
+  done
+  notify-error "${message}"
+  exit 50
+fi
+
+log "Clean up prepared: $(wc -l < "${all_api_kinds}" | tr -d ' ') kinds served, of which $(wc -l < "${eligible_namespaced}" | tr -d ' ') namespaced and $(wc -l < "${eligible_cluster_scoped}" | tr -d ' ') cluster-scoped are eligible; $(wc -l < "${declared_namespaced}" | tr -d ' ') namespaced and $(wc -l < "${declared_cluster_scoped}" | tr -d ' ') cluster-scoped resources declared"

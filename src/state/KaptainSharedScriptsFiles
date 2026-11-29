@@ -1,4 +1,6 @@
+lib/hash-base32.sh
 lib/prepare-token-name-and-value.bash
+lib/resource-checksum.bash
 lib/token-format.bash
 plugins/token-name-validators/ALL
 plugins/token-name-validators/PascalCase

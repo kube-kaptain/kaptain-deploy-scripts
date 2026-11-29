@@ -242,10 +242,12 @@ run decrypt-secrets
 # shellcheck disable=SC2154 # TOKEN_NAME_STYLE set by environment build process
 run "${SCRIPT_DIR}/plugins/token-name-validators/${TOKEN_NAME_STYLE}" "${decrypted}"
 run assemble-secrets
+
 # After the secret work so work/manifests is complete when it is copied out to
-# the dirs each step applies from (stages/deploy, and on a run-platform self
-# and seed/*); before validation because it deletes the seed-and-compare
-# markers, which are not real manifests and would fail it.
+# the dirs each step applies from: the stages, and on a run-platform self and
+# seed/*. Before validation because it deletes the seed-and-compare markers,
+# which are not real manifests and would fail it.
+change_phase false "Splitting manifests"
 run split-manifests
 
 # CRDs and Namespaces go in before anything else is even validated. A resource
@@ -272,11 +274,6 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
   run validate-child-role-bindings
   run validate-on-behalf
 fi
-
-# The second part of the split, left until the tree is known to be sound: the
-# Jobs that run before the deploy, with what they need, and the Jobs that run
-# after it each leave the deploy stage for a stage of their own.
-run split-jobs
 
 # What the deploy starts from: the workloads declared, the restart count of
 # each of their pods, which declared Jobs the cluster does not have yet, and

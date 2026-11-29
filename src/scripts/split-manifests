@@ -3,7 +3,8 @@
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
 # Split phase: copy every manifest out of the complete tree into the dir of the
-# step that applies it.
+# step that applies it. The whole of the split, and the one script a deploy
+# calls for it.
 #
 # work/manifests is the complete set once the secret work is done, and it stays
 # that way: validation reads it as one tree. Each top-level entry is copied
@@ -39,6 +40,18 @@
 # kaptain-app-lineage-data.yaml is moved out of self and each seed into
 # work/stages/deploy/<set>. It changes with every release, so the deploy
 # applies it every time and the compare never sees it.
+#
+# Last, the Jobs that run before the deploy, with what they need, and the Jobs
+# that run after it each leave the deploy stage for a stage of their own,
+# work/stages/prerequisite and work/stages/postdeploy. That is split-jobs, which
+# this calls as its final step.
+#
+# Those Jobs are found in the deploy stage only, so a set that is not copied
+# there cannot carry one: the run-platform's own set and each seed-and-compare
+# child are compared with the cluster and reapplied only when they differ,
+# which is no way to run a Job before or after every deploy. A file named
+# prerequisite-job*.yaml or postdeploy-job*.yaml in either fails the split. Any
+# other Job in such a set is an ordinary manifest of it.
 #
 # Only a run-platform may bring CRDs or Namespaces. The split does the same on
 # every kind of deploy and leaves the refusing to validate-manifests.
@@ -110,6 +123,28 @@ else
   if [[ ! -d "${work_dir}/${ENVIRONMENT}" ]]; then
     notify-error "Run-platform's own set does not exist: ${ENVIRONMENT}"
     exit 1
+  fi
+
+  # No prerequisite or postdeploy job in our own set or in a marked child's
+  misplaced_jobs=()
+  for entry in "${work_dir}"/*; do
+    [[ -d "${entry}" ]] || continue
+    if [[ "$(basename "${entry}")" != "${ENVIRONMENT}" && ! -f "${entry}/${marker_name}" ]]; then
+      continue
+    fi
+    while IFS= read -r -d '' job; do
+      misplaced_jobs+=("${job#"${work_dir}"/}")
+    done < <(find "${entry}" -type f \( -name 'prerequisite-job*.yaml' -o -name 'postdeploy-job*.yaml' \) -print0 | sort -z)
+  done
+
+  if [[ ${#misplaced_jobs[@]} -gt 0 ]]; then
+    message="Prerequisite and postdeploy jobs in a set that is compared and reapplied: ${#misplaced_jobs[@]}"
+    message+=$'\n'"The run-platform's own set and its seed-and-compare children are reapplied only when they differ, so neither can carry a Job that runs before or after every deploy. Apply the set in place with the rest, or move the Job out of it:"
+    for job in "${misplaced_jobs[@]}"; do
+      message+=$'\n'"  - ${job}"
+    done
+    notify-error "${message}"
+    exit 51
   fi
 fi
 
@@ -199,6 +234,9 @@ for entry in "${work_dir}"/*; do
   done <<< "${kinds}"
 done
 shopt -u globstar nullglob
+
+# The Jobs that run before and after the deploy, out of the deploy stage
+split-jobs
 
 if [[ "${environment_type}" == "meta-env" ]]; then
   log "Split complete: the run-platform's own set to self, ${seeded} seed-and-compare set(s) to seed, the rest to the stages"

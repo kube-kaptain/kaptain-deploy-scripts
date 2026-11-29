@@ -594,6 +594,100 @@ write_lineage_data() {
   [ "$status" -eq 1 ]
 }
 
+# Prerequisite and postdeploy jobs are part of the one split
+
+# A Job in the tree that needs nothing, or only the one ConfigMap named
+write_job() {
+  local file="${WORK}/$1"
+  local config="${2:-}"
+  mkdir -p "$(dirname "${file}")"
+  printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: %s\nspec:\n  template:\n    spec:\n      containers:\n        - name: main\n          image: example.org/thing:1.0.0\n' \
+    "$(basename "$1" .yaml)" > "${file}"
+  if [[ -n "${config}" ]]; then
+    printf '          envFrom:\n            - configMapRef:\n                name: %s\n' "${config}" >> "${file}"
+  fi
+}
+
+@test "split-manifests stages the prerequisite jobs, with what they need, and the postdeploy jobs by itself" {
+  export ENVIRONMENT_TYPE="env"
+  export ENVIRONMENT="run-env-a"
+  write_child_manifest app-one
+  write_job app-one/prerequisite-job-migrate.yaml app-one
+  write_job app-one/postdeploy-job-announce.yaml
+  write_job app-one/job-ordinary.yaml
+  run split-manifests
+  [ "$status" -eq 0 ]
+  [ -f "${STAGES}/prerequisite/app-one/prerequisite-job-migrate.yaml" ]
+  [ -f "${STAGES}/prerequisite/app-one/configmap.yaml" ]
+  [ -f "${STAGES}/postdeploy/app-one/postdeploy-job-announce.yaml" ]
+  [ "$(files_in "${DEPLOY}")" = "./app-one/job-ordinary.yaml" ]
+  [ -f "${WORK}/app-one/prerequisite-job-migrate.yaml" ]
+}
+
+@test "split-manifests stages the jobs of a child that is applied in place on a run-platform" {
+  write_child_manifest "${SELF_NAME}"
+  write_child_manifest run-env-a
+  write_job run-env-a/prerequisite-job-migrate.yaml
+  write_job run-env-a/postdeploy-job-announce.yaml
+  run split-manifests
+  [ "$status" -eq 0 ]
+  [ -f "${STAGES}/prerequisite/run-env-a/prerequisite-job-migrate.yaml" ]
+  [ -f "${STAGES}/postdeploy/run-env-a/postdeploy-job-announce.yaml" ]
+}
+
+@test "split-manifests fails on a prerequisite or postdeploy job in the run-platform's own set, changing nothing" {
+  write_child_manifest "${SELF_NAME}"
+  write_job "${SELF_NAME}/prerequisite-job-migrate.yaml"
+  write_job "${SELF_NAME}/nested/postdeploy-job-announce.yaml"
+  local before
+  before=$(files_in "${WORK}")
+  run split-manifests
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"Prerequisite and postdeploy jobs in a set that is compared and reapplied: 2"* ]]
+  [[ "$output" == *"  - ${SELF_NAME}/nested/postdeploy-job-announce.yaml"* ]]
+  [[ "$output" == *"  - ${SELF_NAME}/prerequisite-job-migrate.yaml"* ]]
+  [ "$(files_in "${WORK}")" = "${before}" ]
+  [ ! -e "${SELF}" ]
+  [ ! -e "${STAGES}" ]
+}
+
+@test "split-manifests fails on a prerequisite or postdeploy job in a seed-and-compare child, changing nothing" {
+  write_child_manifest "${SELF_NAME}"
+  write_child_manifest run-env-a
+  mark_child run-env-a
+  write_job run-env-a/postdeploy-job-announce.yaml
+  run split-manifests
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"  - run-env-a/postdeploy-job-announce.yaml"* ]]
+  [ -f "${WORK}/run-env-a/${MARKER_NAME}" ]
+  [ ! -e "${SEED}" ]
+  [ ! -e "${STAGES}" ]
+}
+
+@test "split-manifests leaves any other job in the run-platform's own set or a seed-and-compare child as a manifest of that set" {
+  write_child_manifest "${SELF_NAME}"
+  write_job "${SELF_NAME}/job-ordinary.yaml"
+  write_child_manifest run-env-a
+  mark_child run-env-a
+  write_job run-env-a/job-ordinary.yaml
+  run split-manifests
+  [ "$status" -eq 0 ]
+  [ -f "${SELF}/job-ordinary.yaml" ]
+  [ -f "${SEED}/run-env-a/job-ordinary.yaml" ]
+  [ ! -e "${STAGES}/prerequisite" ]
+  [ ! -e "${STAGES}/postdeploy" ]
+}
+
+@test "split-manifests fails when a file named as a prerequisite job is not a Job" {
+  export ENVIRONMENT_TYPE="env"
+  export ENVIRONMENT="run-env-a"
+  write_child_manifest app-one
+  cp "${WORK}/app-one/configmap.yaml" "${WORK}/app-one/prerequisite-job-sneaky.yaml"
+  run split-manifests
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"Named as a prerequisite job but it is not a Job (ConfigMap): app-one/prerequisite-job-sneaky.yaml"* ]]
+}
+
 @test "split-manifests refuses when the stages dir is already there, changing nothing" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest app-one

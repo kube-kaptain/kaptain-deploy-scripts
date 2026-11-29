@@ -651,6 +651,19 @@ job_among_the_fixtures() {
   [[ "$output" == *"The postdeploy jobs have finished: 1 waited for"* ]]
 }
 
+@test "deploy does the whole of the split in one step and one phase, before anything is validated" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  local stages="${TEST_RUN_BASE}/work/stages"
+  job_among_the_fixtures prerequisite-job-migrate.yaml
+  # A file named as a job that is not one: the split refuses it
+  cp "${TEST_RUN_BASE}/manifests/configmap.yaml" "${TEST_RUN_BASE}/manifests/postdeploy-job-sneaky.yaml"
+  run deploy
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"Named as a postdeploy job but it is not a Job"* ]]
+  [[ "$output" == *"Deployment error during 'Splitting manifests'"* ]]
+  [ ! -e "${K_LOG}" ]
+}
+
 @test "deploy stops with nothing else applied when a prerequisite job fails" {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
   local stages="${TEST_RUN_BASE}/work/stages"

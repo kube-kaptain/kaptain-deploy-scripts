@@ -6,6 +6,9 @@
 # Kubernetes namespace via the namespace-locked k wrapper.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 # Phase tracking and signal handling
 UNINTERRUPTIBLE=false
 SHUTDOWN_REQUESTED=false
@@ -110,7 +113,7 @@ handle_int() {
   if [[ -n "${CHILD_PID}" ]]; then
     kill -9 "${CHILD_PID}" 2>/dev/null || true
   fi
-  exit 130
+  exit "${EXIT_INTERRUPTED}"
 }
 trap 'handle_int' INT
 
@@ -120,16 +123,24 @@ handle_err() {
   local line_no="${BASH_LINENO[0]}"
   local command="${RUN_COMMAND:-${BASH_COMMAND}}"
 
-  local error_type
-  if [[ ${ERROR_EXIT_CODE} -ge 3 && ${ERROR_EXIT_CODE} -le 125 ]]; then
-    error_type="Deployment"
-  else
-    error_type="Unexpected"
-  fi
-
+  # Three different things, told apart by the exit code, which
+  # lib/exit-codes.bash names. A step that found our own side broken exits
+  # with the one code kept for that. A step that decided to fail, having said
+  # why, exits with a code of its own, and that is the deployment failing.
+  # Anything else is a code none of our scripts chose: an error nobody
+  # handled. The first and the last are bugs to report.
   local named
   named=$(phase_named)
-  local message="${error_type} error during ${named}
+  local opening
+  if [[ ${ERROR_EXIT_CODE} -eq ${EXIT_INTERNAL} ]]; then
+    opening="Internal error during ${named}, please report upstream."
+  elif [[ ${ERROR_EXIT_CODE} -ge ${EXIT_DEPLOYMENT_FIRST} && ${ERROR_EXIT_CODE} -le ${EXIT_DEPLOYMENT_LAST} ]]; then
+    opening="Deployment error during ${named}"
+  else
+    opening="Unhandled error during ${named}, please report upstream."
+  fi
+
+  local message="${opening}
   Exit code: ${ERROR_EXIT_CODE}
   Line: ${line_no}
   Command: ${command}
@@ -173,7 +184,7 @@ trap 'handle_err' ERR
 # Fails the deploy through handle_err, so the failure is reported and the pod
 # kept for inspection like any other
 replacement_never_came() {
-  return 60
+  return "${EXIT_NEVER_REPLACED}"
 }
 
 # Fails the deploy the same way, with the exit code of a step whose failing was
@@ -207,7 +218,7 @@ if ! validate-tooling; then
   notify-failure "Tooling validation failed, this message may not send.
 
 Use an appropriate base image and build process!"
-  exit 43
+  exit "${EXIT_TOOLING_INVALID}"
 fi
 validate-environment
 validate-container
@@ -215,10 +226,13 @@ validate-container
 # is live, so they are checked now
 validate-clean-up-exclusions
 
-# Token name and delimiter styles must be set in the image by the build
+# Token name and delimiter styles are set in the image by the build, which
+# checks them with this same imported function, so only a bug gets a bad one
+# this far
 if ! validate_token_styles; then
-  notify-failure "Token style validation failed - check TOKEN_NAME_STYLE and TOKEN_DELIMITER_STYLE"
-  exit 45
+  notify-error "Token style validation failed - check TOKEN_NAME_STYLE and TOKEN_DELIMITER_STYLE"
+  RUN_COMMAND="validate_token_styles"
+  fails_with "${EXIT_INTERNAL}"
 fi
 
 # Path setup - RUN_BASE_PATH allows tests to override
@@ -239,8 +253,12 @@ run prepare-manifests
 
 change_phase false "Processing secrets"
 run decrypt-secrets
+# A validator says no with any failing exit, having listed the names itself
 # shellcheck disable=SC2154 # TOKEN_NAME_STYLE set by environment build process
-run "${SCRIPT_DIR}/plugins/token-name-validators/${TOKEN_NAME_STYLE}" "${decrypted}"
+if ! run "${SCRIPT_DIR}/plugins/token-name-validators/${TOKEN_NAME_STYLE}" "${decrypted}"; then
+  RUN_COMMAND="token name validator ${TOKEN_NAME_STYLE}"
+  fails_with "${EXIT_TOKEN_NAMES_REFUSED}"
+fi
 run assemble-secrets
 
 # After the secret work so work/manifests is complete when it is copied out to
@@ -314,7 +332,7 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
       ;;
     *)
       notify-error "reapply-self-if-changed left no outcome deploy understands in ${work}/self-outcome"
-      exit 42
+      exit "${EXIT_INTERNAL}"
       ;;
   esac
 fi
@@ -340,16 +358,8 @@ fi
 # Everything declared has to come up and stay up, what this deploy changed and
 # what it did not, with no pod restarting, before the deploy is any good. It
 # says what it finds itself and exits 63 for something that cannot get better
-# or 64 for running out of time. Anything else is the script going wrong.
-monitor_outcome=0
-run monitor-environment || monitor_outcome=$?
-if [[ ${monitor_outcome} -ne 0 ]]; then
-  if [[ ${monitor_outcome} -ne 63 && ${monitor_outcome} -ne 64 ]]; then
-    notify-error "Unexpected issue in 'monitor-environment', please report upstream."
-  fi
-  RUN_COMMAND="monitor-environment"
-  fails_with "${monitor_outcome}"
-fi
+# or 64 for running out of time.
+run monitor-environment
 
 # With everything declared up and stable, clean up: what is there and no
 # longer declared goes. A phase of its own, and a step of it that fails fails

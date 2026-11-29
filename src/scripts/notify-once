@@ -38,10 +38,13 @@
 # Times are seconds since the epoch.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ $# -ne 2 || -z "$1" || -z "$2" ]]; then
   echo "Usage: notify-once <purpose> <message>" >&2
   echo "Error: a purpose and a message are both required" >&2
-  exit 42
+  exit "${EXIT_INTERNAL}"
 fi
 
 purpose="$1"
@@ -50,7 +53,7 @@ message="$2"
 if [[ ! "${purpose}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
   echo "Usage: notify-once <purpose> <message>" >&2
   echo "Error: the purpose names a dir, so lower case letters and digits joined by hyphens only: ${purpose}" >&2
-  exit 42
+  exit "${EXIT_INTERNAL}"
 fi
 
 base="${RUN_BASE_PATH:-/kd}"

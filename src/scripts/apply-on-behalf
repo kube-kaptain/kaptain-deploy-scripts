@@ -19,9 +19,12 @@
 # Run-platform deploys only (ENVIRONMENT_TYPE=meta-env).
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy applies resources delegated to it, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 base="${RUN_BASE_PATH:-/kd}"
@@ -35,7 +38,7 @@ for child_dir in "${on_behalf_dir}"/*; do
 
   if ! k apply --server-side --field-manager="kaptain/env/${child}" -R -f "${child_dir}" >> "${apply_log}" 2>&1; then
     notify-error "Applying the cluster-scoped resources ${child} delegated failed - inspect ${apply_log}"
-    exit 1
+    exit "${EXIT_APPLY_REFUSED}"
   fi
   log "Applied the cluster-scoped resources ${child} delegated"
 done

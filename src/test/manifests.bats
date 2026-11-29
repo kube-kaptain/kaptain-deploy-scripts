@@ -34,7 +34,7 @@ teardown() {
 @test "prepare-manifests fails if work dir missing" {
   rm -rf "${TEST_RUN_BASE}/work/manifests"
   run prepare-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"does not exist"* ]]
 }
 
@@ -59,7 +59,7 @@ teardown() {
 
 @test "validate-manifests fails with no manifests" {
   run validate-manifests
-  [ "$status" -eq 43 ]
+  [ "$status" -eq 48 ]
   [[ "$output" == *"No manifest files"* ]]
 }
 
@@ -68,7 +68,7 @@ teardown() {
   install_mock_k_failing_dry_run
 
   run validate-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 55 ]
   [[ "$output" == *"Validation failed"* ]]
 }
 
@@ -470,7 +470,7 @@ write_set_manifest() {
   write_set_manifest "${TEST_RUN_BASE}/work/self" own-thing
   write_set_manifest "${TEST_RUN_BASE}/work/stages/deploy" staged
   run validate-manifests
-  [ "$status" -eq 43 ]
+  [ "$status" -eq 48 ]
   [[ "$output" == *"No manifest files"* ]]
 }
 

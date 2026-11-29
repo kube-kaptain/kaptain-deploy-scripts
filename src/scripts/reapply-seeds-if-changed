@@ -33,9 +33,12 @@
 # Run-platform deploys only (ENVIRONMENT_TYPE=meta-env).
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy seeds child environments, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -84,7 +87,10 @@ for child_dir in "${seed_dir}"/*; do
   if [[ -z "${deployer}" ]]; then
     consequence="this will cause a restart of the ${child} environment control pod."
   else
-    before=$(live_workload_template "${deployer}")
+    if ! before=$(live_workload_template "${deployer}"); then
+      notify-error "Could not read the live CronJob for ${child}, to tell whether reapplying its manifests changes it"
+      exit "${EXIT_CLUSTER_UNREADABLE}"
+    fi
     if [[ -z "${before}" ]]; then
       consequence="its CronJob is new to the cluster, so keelson will start its first deploy Job."
     else
@@ -97,12 +103,15 @@ for child_dir in "${seed_dir}"/*; do
 
   if ! apply "${child_dir}" > "${apply_log}" 2>&1; then
     notify-error "Reapplying the ${child} manifests failed - inspect ${apply_log}"
-    exit 1
+    exit "${EXIT_APPLY_REFUSED}"
   fi
 
   [[ "${start_job_if_changed}" == "true" ]] || continue
 
-  after=$(live_workload_template "${deployer}")
+  if ! after=$(live_workload_template "${deployer}"); then
+    notify-error "Could not read the live CronJob for ${child}, to tell whether reapplying its manifests changed it"
+    exit "${EXIT_CLUSTER_UNREADABLE}"
+  fi
   if [[ "${before}" == "${after}" ]]; then
     notify-info "Reapplied the ${child} manifests. Its CronJob did not change, so no new deploy Job was needed after all."
     continue
@@ -112,7 +121,7 @@ for child_dir in "${seed_dir}"/*; do
   job="${child}-reapply-$(date -u '+%s')"
   if ! k create job --from="cronjob/${child}" "${job}" >> "${apply_log}" 2>&1; then
     notify-error "Could not start Job ${job} from the ${child} CronJob - inspect ${apply_log}"
-    exit 1
+    exit "${EXIT_APPLY_REFUSED}"
   fi
   log "Started Job ${job} for ${child}"
 done

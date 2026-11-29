@@ -6,6 +6,9 @@
 # Checks mounted paths, and runs plugin validators, if any.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 log "Validating container up front..."
 
 failures=0
@@ -69,8 +72,8 @@ if [[ ${failures} -eq 0 ]]; then
   notify-info "Container validation passed - continuing"
 elif [[ ${failures} -eq 1 ]]; then
   notify-error "Container validation failed with 1 error"
-  exit 44
+  exit "${EXIT_STARTUP_CHECKS_FAILED}"
 else
   notify-error "Container validation failed with ${failures} errors"
-  exit 44
+  exit "${EXIT_STARTUP_CHECKS_FAILED}"
 fi

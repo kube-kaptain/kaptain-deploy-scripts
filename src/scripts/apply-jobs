@@ -49,9 +49,12 @@
 # rounds says so in the chat thread once.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ $# -ne 1 ]] || [[ "$1" != "prerequisite" && "$1" != "postdeploy" ]]; then
   echo "Usage: apply-jobs <prerequisite|postdeploy>" >&2
-  exit 42
+  exit "${EXIT_INTERNAL}"
 fi
 
 stage="$1"
@@ -105,19 +108,19 @@ fi
 
 if [[ ! -f "${new_jobs}" ]]; then
   notify-error "No baseline to tell which ${stage} jobs are new, record-baseline has to run first: ${new_jobs}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 mkdir -p "${audit_dir}"
 
 if ! stage_jobs=$(yq -N "${JOBS}" "${manifests[@]}"); then
   notify-error "Could not read the ${stage} jobs"
-  exit 1
+  exit "${EXIT_MANIFEST_UNREADABLE}"
 fi
 
 if ! apply "${stage_dir}" > "${apply_log}" 2>&1; then
   notify-error "Applying the ${stage} jobs failed - inspect ${apply_log}"
-  exit 1
+  exit "${EXIT_APPLY_REFUSED}"
 fi
 
 # The Jobs to wait for, each as <name>|<file within the stage>
@@ -166,7 +169,7 @@ while true; do
       notify-once "${purpose}" "Could not ask the cluster about ${stage} job ${name}"
       notify-error "Could not ask the cluster about ${stage} job ${name}: $(<"${error_file}")"
       rm -f "${error_file}"
-      exit 1
+      exit "${EXIT_CLUSTER_UNREADABLE}"
     fi
 
     ended=$(yq "${ENDED}" <<< "${live}")
@@ -182,7 +185,7 @@ To see why:
   kubectl -n ${ENVIRONMENT} describe job ${name}
   kubectl -n ${ENVIRONMENT} logs job/${name}"
       rm -f "${error_file}"
-      exit 61
+      exit "${EXIT_JOB_FAILED}"
     fi
 
     still_waiting+=("${entry}")
@@ -201,7 +204,7 @@ To see why:
 A Job whose pod cannot be scheduled or cannot pull its image never fails by itself. To see what each is doing:
   kubectl -n ${ENVIRONMENT} describe job <name>"
     rm -f "${error_file}"
-    exit 62
+    exit "${EXIT_JOBS_TIMED_OUT}"
   fi
 
   notify-once "${purpose}" "Waiting for ${#waiting[@]} ${stage} job(s): ${names}"

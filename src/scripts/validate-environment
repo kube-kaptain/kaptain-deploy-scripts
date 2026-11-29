@@ -6,11 +6,14 @@
 # Checks required env vars and runs plugin validators.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 # The environment build passes --notify-echo-only when it runs this against the
 # freshly built image, where no chat provider has any credentials mounted.
 if [[ $# -gt 1 ]]; then
   log "At most one argument accepted, got $#"
-  exit 42
+  exit "${EXIT_INTERNAL}"
 elif [[ $# -eq 1 ]]; then
   case "${1:-}" in
     --notify-echo-only)
@@ -18,7 +21,7 @@ elif [[ $# -eq 1 ]]; then
       ;;
     *)
       log "Unknown argument '${1}'"
-      exit 42
+      exit "${EXIT_INTERNAL}"
       ;;
   esac
 fi
@@ -135,8 +138,8 @@ if [[ ${failures} -eq 0 ]]; then
   notify-info "Environment validation passed - continuing"
 elif [[ ${failures} -eq 1 ]]; then
   notify-error "Environment validation failed with 1 error"
-  exit 44
+  exit "${EXIT_STARTUP_CHECKS_FAILED}"
 else
   notify-error "Environment validation failed with ${failures} errors"
-  exit 44
+  exit "${EXIT_STARTUP_CHECKS_FAILED}"
 fi

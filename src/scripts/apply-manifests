@@ -11,6 +11,9 @@
 # monitor-environment says how long after that the environment was stable.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 base="${RUN_BASE_PATH:-/kd}"
 deploy_dir="${base}/work/stages/deploy"
 audit_dir="${base}/work/audit"
@@ -27,7 +30,6 @@ if k apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRO
   fi
   notify-info "Main deploy performed in ${took} ${seconds}."
 else
-  exit_code=$?
   notify-error "Apply failed for ${ENVIRONMENT} - inspect ${apply_log}"
-  exit ${exit_code}
+  exit "${EXIT_APPLY_REFUSED}"
 fi

@@ -135,7 +135,7 @@ MOCK
   # to be told to stop
   cat > "${TEST_MOCK_BIN}/prepare-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 7
+exit 54
 MOCK
   chmod +x "${TEST_MOCK_BIN}/prepare-manifests"
   unset -f interruptible_sleep
@@ -156,7 +156,7 @@ MOCK
   local exit_code=0
   wait "${deploy_pid}" 2>/dev/null || exit_code=$?
 
-  [ "${exit_code}" -eq 7 ]
+  [ "${exit_code}" -eq 54 ]
   grep -qE "^INFO: SIGTERM received during 'Post-failure wait' \(failed ~[0-9]+ seconds? ago in 'Preparing manifests'\) - shutting down$" "${TEST_RUN_BASE}/work/notifications.log"
   grep -qF "error during 'Preparing manifests'" "${TEST_RUN_BASE}/work/notifications.log"
   run grep -F "SIGTERM received during 'Preparing manifests'" "${TEST_RUN_BASE}/work/notifications.log"

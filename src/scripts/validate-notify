@@ -11,6 +11,9 @@
 # thread with a validation line, or go through the very plugin that is broken.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 log "Validating notify plugins..."
 
 failures=0
@@ -33,8 +36,8 @@ if [[ ${failures} -eq 0 ]]; then
   log "Notify validation passed - continuing"
 elif [[ ${failures} -eq 1 ]]; then
   log "Notify validation failed with 1 error"
-  exit 44
+  exit "${EXIT_STARTUP_CHECKS_FAILED}"
 else
   log "Notify validation failed with ${failures} errors"
-  exit 44
+  exit "${EXIT_STARTUP_CHECKS_FAILED}"
 fi

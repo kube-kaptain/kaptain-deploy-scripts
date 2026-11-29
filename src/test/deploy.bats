@@ -739,7 +739,8 @@ job_among_the_fixtures() {
   job_among_the_fixtures postdeploy-job-announce.yaml
   run deploy
   [ "$status" -eq 63 ]
-  [[ "$output" != *"Unexpected issue"* ]]
+  [[ "$output" == *"Deployment error during 'Applying manifests'"* ]]
+  [[ "$output" != *"please report upstream"* ]]
   [[ "$output" != *"Deployment complete"* ]]
   run grep -- "-R -f ${TEST_RUN_BASE}/work/stages/postdeploy" "${K_LOG}"
   [ "$status" -eq 1 ]
@@ -749,16 +750,113 @@ job_among_the_fixtures() {
   install_mock_monitor_environment 64
   run deploy
   [ "$status" -eq 64 ]
-  [[ "$output" != *"Unexpected issue"* ]]
+  [[ "$output" == *"Deployment error during 'Applying manifests'"* ]]
+  [[ "$output" != *"please report upstream"* ]]
   [[ "$output" != *"Deployment complete"* ]]
 }
 
-@test "deploy says the stability check itself went wrong when it exits with any other code" {
-  install_mock_monitor_environment 2
+# Three things told apart by the exit code: the deployment failing, our own
+# side being broken, and an error nobody handled
+
+@test "deploy calls a step that decided to fail a deployment error, and asks for no report" {
+  local code
+  for code in 43 64 68; do
+    # A fresh work dir each time round, with the mock cluster put back in it
+    rm -rf "${TEST_RUN_BASE}/work"
+    mkdir -p "${TEST_RUN_BASE}/work"
+    install_mock_k
+    install_mock_monitor_environment "${code}"
+    run deploy
+    [ "$status" -eq "${code}" ]
+    grep -q "^FAILURE: Deployment error during 'Applying manifests'$" "${TEST_RUN_BASE}/work/notifications.log"
+    [[ "$output" != *"Internal error"* ]]
+    [[ "$output" != *"Unhandled error"* ]]
+    [[ "$output" != *"please report upstream"* ]]
+  done
+}
+
+@test "deploy calls a step that found our own side broken an internal error, and asks for it to be reported" {
+  install_mock_monitor_environment 42
   run deploy
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"Unexpected issue in 'monitor-environment', please report upstream."* ]]
+  [ "$status" -eq 42 ]
+  grep -q "^FAILURE: Internal error during 'Applying manifests', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"Deployment error"* ]]
+  [[ "$output" != *"Unhandled error"* ]]
   [[ "$output" != *"Deployment complete"* ]]
+}
+
+@test "deploy calls a code none of our scripts chose an unhandled error, whichever step it comes from, and asks for it to be reported" {
+  local code
+  for code in 1 2 3 4 41 69 125 126 127 137; do
+    # A fresh work dir each time round, with the mock cluster put back in it
+    rm -rf "${TEST_RUN_BASE}/work"
+    mkdir -p "${TEST_RUN_BASE}/work"
+    install_mock_k
+    install_mock_monitor_environment "${code}"
+    run deploy
+    [ "$status" -eq "${code}" ]
+    grep -q "^FAILURE: Unhandled error during 'Applying manifests', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+    [[ "$output" != *"Deployment error"* ]]
+    [[ "$output" != *"Internal error"* ]]
+    [[ "$output" != *"Deployment complete"* ]]
+  done
+}
+
+@test "deploy does not single out the stability check: the same goes for an early step" {
+  cat > "${TEST_MOCK_BIN}/prepare-manifests" << 'MOCK'
+#!/usr/bin/env bash
+exit 1
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/prepare-manifests"
+  run deploy
+  [ "$status" -eq 1 ]
+  grep -q "^FAILURE: Unhandled error during 'Preparing manifests', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+}
+
+@test "deploy reports a refused main apply as a deployment error with its own exit code, not as unhandled" {
+  cluster_fails apply
+  run deploy
+  [ "$status" -eq 56 ]
+  [[ "$output" == *"Apply failed for run-test-env"* ]]
+  grep -q "^FAILURE: Deployment error during 'Applying manifests'$" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"please report upstream"* ]]
+}
+
+@test "deploy reports manifests the cluster rejects as a deployment error with its own exit code" {
+  install_mock_k_failing_dry_run
+  run deploy
+  [ "$status" -eq 55 ]
+  grep -q "^FAILURE: Deployment error during 'Validating manifests'$" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"please report upstream"* ]]
+}
+
+@test "deploy calls a token style the build should have refused an internal error, whichever of the two styles it is" {
+  local style
+  for style in TOKEN_NAME_STYLE TOKEN_DELIMITER_STYLE; do
+    # A fresh work dir each time round, with the mock cluster put back in it
+    rm -rf "${TEST_RUN_BASE}/work"
+    mkdir -p "${TEST_RUN_BASE}/work"
+    install_mock_k
+    export TOKEN_NAME_STYLE="PascalCase"
+    export TOKEN_DELIMITER_STYLE="shell"
+    export "${style}=no-such-style"
+    run deploy
+    [ "$status" -eq 42 ]
+    grep -q "^ERROR: Token style validation failed - check TOKEN_NAME_STYLE and TOKEN_DELIMITER_STYLE$" "${TEST_RUN_BASE}/work/notifications.log"
+    grep -q "^FAILURE: Internal error during 'Pre-validation', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+    grep -q "Command: validate_token_styles" "${TEST_RUN_BASE}/work/notifications.log"
+    [[ "$output" != *"Deployment complete"* ]]
+  done
+}
+
+@test "deploy reports token names its validator refuses as a deployment error with its own exit code" {
+  # The fixtures' secrets are named in PascalCase, which this validator refuses
+  export TOKEN_NAME_STYLE="UPPER_SNAKE"
+  run deploy
+  [ "$status" -eq 67 ]
+  grep -q "^FAILURE: Deployment error during 'Processing secrets'$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "Command: token name validator UPPER_SNAKE" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"please report upstream"* ]]
 }
 
 # Clean up
@@ -864,7 +962,7 @@ job_among_the_fixtures() {
 @test "deploy sends an error through notify-failure, not notify-error" {
   cat > "${TEST_MOCK_BIN}/apply-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 3
+exit 56
 MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
@@ -935,7 +1033,7 @@ MOCK
   # Make apply-manifests fail to trigger error handler
   cat > "${TEST_MOCK_BIN}/apply-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 3
+exit 56
 MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
@@ -949,7 +1047,7 @@ MOCK
   # Make apply-manifests fail to trigger error handler
   cat > "${TEST_MOCK_BIN}/apply-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 3
+exit 56
 MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
@@ -963,7 +1061,7 @@ MOCK
   # Make apply-manifests fail to trigger error handler
   cat > "${TEST_MOCK_BIN}/apply-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 3
+exit 56
 MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy

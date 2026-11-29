@@ -158,7 +158,7 @@ with_more_exclusions() {
   export CLEAN_UP_EXCLUDED_KINDS_DIR="${TEST_RUN_BASE}/nothing-here"
   mkdir -p "${CLEAN_UP_EXCLUDED_KINDS_DIR}"
   run clean-up-preparation
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"No file of kinds clean up never looks at"* ]]
   [ ! -e "${K_LOG}" ]
 }
@@ -250,14 +250,14 @@ api-resources --verbs=list,delete -o name" ]
 @test "clean-up-preparation fails when the cluster cannot be asked which kinds it serves" {
   touch "${CLUSTER}/api-resources-fails"
   run clean-up-preparation
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 57 ]
   [[ "$output" == *"Could not ask the cluster which kinds it serves"* ]]
 }
 
 @test "clean-up-preparation fails when there are no manifests" {
   rm -rf "${MANIFESTS:?}"/*
   run clean-up-preparation
-  [ "$status" -eq 43 ]
+  [ "$status" -eq 48 ]
   [[ "$output" == *"No manifest files found to prepare a clean up for"* ]]
   [ ! -e "${K_LOG}" ]
 }

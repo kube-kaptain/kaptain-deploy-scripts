@@ -76,7 +76,7 @@ stage_job() {
   stage_job prerequisite prerequisite-job-migrate.yaml migrate
   rm "${NEW_JOBS}"
   run apply-jobs prerequisite
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"No baseline to tell which prerequisite jobs are new, record-baseline has to run first"* ]]
   [ ! -f "${K_LOG}" ]
 }
@@ -98,7 +98,7 @@ stage_job() {
   stage_job prerequisite prerequisite-job-migrate.yaml migrate
   cluster_fails apply
   run apply-jobs prerequisite
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Applying the prerequisite jobs failed"* ]]
   run grep -- "^get " "${K_LOG}"
   [ "$status" -eq 1 ]
@@ -188,7 +188,7 @@ INFO: The prerequisite jobs have finished: 2 waited for" ]
   stage_job prerequisite prerequisite-job-migrate.yaml migrate
   cluster_fails get
   run apply-jobs prerequisite
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 57 ]
   [[ "$output" == *"ERROR: Could not ask the cluster about prerequisite job migrate: Error from server (Forbidden)"* ]]
 }
 

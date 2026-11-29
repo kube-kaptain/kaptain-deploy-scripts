@@ -125,7 +125,7 @@ applies_of() {
   export ENVIRONMENT_TYPE="env"
   changed_child run-omg
   run reapply-seeds-if-changed
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy seeds child environments, this is env"* ]]
   [ ! -f "${K_LOG}" ]
 }
@@ -344,7 +344,7 @@ child_with_changed_cronjob() {
   changed_child run-bravo
   cluster_fails apply
   run reapply-seeds-if-changed
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Reapplying the run-alpha manifests failed"* ]]
   run grep -- "${SEED}/run-bravo" "${K_LOG}"
   [ "$status" -eq 1 ]
@@ -356,5 +356,45 @@ child_with_changed_cronjob() {
   run reapply-seeds-if-changed
   [ "$status" -ne 0 ]
   run grep -- "-R -f" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+# The compare reads the cluster too, so these stop it answering only once the
+# step before the read they are about has been through
+
+cluster_stops_answering_after() {
+  local step="$1"
+  cat > "${TEST_MOCK_BIN}/${step}" << MOCK
+#!/usr/bin/env bash
+"${SCRIPTS_DIR}/${step}" "\$@" || exit \$?
+mkdir -p "\${RUN_BASE_PATH}/work/mock-k-cluster"
+touch "\${RUN_BASE_PATH}/work/mock-k-cluster/get-fails"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/${step}"
+}
+
+job_mode_child_whose_cronjob_changed() {
+  write_configmap "${SEED}/run-omg/configmap.yaml" run-omg-bbbbb
+  write_cronjob "${SEED}/run-omg/cronjob.yaml" run-omg run-omg-bbbbb
+  write_cronjob "${LIVE}/cronjob.yaml" run-omg run-omg-aaaaa
+  cluster_holds "${SEED}/run-omg/cronjob.yaml" "${LIVE}/cronjob.yaml"
+}
+
+@test "reapply-seeds-if-changed fails as a cluster that could not be read when a child's CronJob cannot be read before the apply, applying nothing" {
+  job_mode_child_whose_cronjob_changed
+  cluster_stops_answering_after compare-set
+  run reapply-seeds-if-changed
+  [ "$status" -eq 57 ]
+  [[ "$output" == *"Could not read the live CronJob for run-omg, to tell whether reapplying its manifests changes it"* ]]
+  [ "$(applies_of run-omg)" -eq 0 ]
+}
+
+@test "reapply-seeds-if-changed fails as a cluster that could not be read when a child's CronJob cannot be read after the apply, starting no Job" {
+  job_mode_child_whose_cronjob_changed
+  cluster_stops_answering_after apply
+  run reapply-seeds-if-changed
+  [ "$status" -eq 57 ]
+  [[ "$output" == *"Could not read the live CronJob for run-omg, to tell whether reapplying its manifests changed it"* ]]
+  run grep -- "^create job" "${K_LOG}"
   [ "$status" -eq 1 ]
 }

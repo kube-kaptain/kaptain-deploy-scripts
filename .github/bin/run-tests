@@ -69,7 +69,6 @@ verify_scripts_executable() {
     ${scripts_dir}
     ${scripts_dir}/plugins/decryption-providers
     ${scripts_dir}/plugins/token-name-validators
-    ${scripts_dir}/plugins/token-substitution-providers
     ${scripts_dir}/util
   "
 
@@ -206,6 +205,7 @@ run_tests_in_container() {
 
   if "${CONTAINER_RUNTIME}" run --rm \
     -v "${SRC_DIR}/test:/kd/test:ro" \
+    -v "${SRC_DIR}/state:/kd/state:ro" \
     -v "${SRC_DIR}/test/fixtures/cleanup:/kd/fixtures/cleanup:ro" \
     -v "${SRC_DIR}/test/fixtures/manifests:/kd/fixtures/manifests:ro" \
     -v "${SRC_DIR}/test/fixtures/secrets:/kd/fixtures/secrets:ro" \

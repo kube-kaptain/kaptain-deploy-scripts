@@ -92,6 +92,18 @@ teardown() {
   [ ! -f "${TEST_RUN_BASE}/work/manifests/secret.template.yaml" ]
 }
 
+@test "assemble-secrets fails with its own exit code, saying which field of which file, when substitution fails" {
+  mkdir -p "${TEST_RUN_BASE}/work/manifests"
+  # No dir of decrypted values to substitute from
+  rmdir "${TEST_RUN_BASE}/work/decrypted"
+  copy_fixture_templates
+  cp "${TEST_RUN_BASE}/manifests/"*.template.yaml "${TEST_RUN_BASE}/work/manifests/"
+
+  run assemble-secrets
+  [ "$status" -eq 68 ]
+  [[ "$output" == *"Token substitution failed for "*" in secret.template.yaml"* ]]
+}
+
 @test "assemble-secrets produces correct substituted content" {
   mkdir -p "${TEST_RUN_BASE}/work/decrypted"
   mkdir -p "${TEST_RUN_BASE}/work/manifests"

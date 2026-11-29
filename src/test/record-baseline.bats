@@ -317,7 +317,7 @@ api-unknown|2" ]
   workload Deployment api api/deployment.yaml
   cluster_fails pods
   run record-baseline
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 57 ]
   [[ "$output" == *"Could not read the pods in run-test-env to record their restart counts"* ]]
 }
 
@@ -353,7 +353,7 @@ api-unknown|2" ]
   workload Job migrate api/job-migrate.yaml
   cluster_fails get
   run record-baseline
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 57 ]
   [[ "$output" == *"Could not ask the cluster whether Job migrate is already there"* ]]
   [[ "$output" == *"Forbidden"* ]]
 }
@@ -385,14 +385,14 @@ api-unknown|2" ]
   [ "$status" -eq 0 ]
   live_pod api-1 app=api Running 7
   run record-baseline
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"The baseline has already been recorded in this container, refusing to record it again"* ]]
   [ ! -s "${BASELINE}/restart-counts" ]
 }
 
 @test "record-baseline fails when there are no manifests" {
   run record-baseline
-  [ "$status" -eq 43 ]
+  [ "$status" -eq 48 ]
   [[ "$output" == *"No manifest files found to record a baseline for"* ]]
   [ ! -e "${BASELINE}" ]
 }

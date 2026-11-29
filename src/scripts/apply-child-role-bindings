@@ -19,9 +19,12 @@
 # Run-platform deploys only (ENVIRONMENT_TYPE=meta-env).
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy applies child role bindings, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 base="${RUN_BASE_PATH:-/kd}"
@@ -37,7 +40,7 @@ for child_dir in "${role_binding_dir}"/*; do
   for file in "${child_dir}"/**/*.yaml; do
     if ! "${script}" "${file}" >> "${apply_log}" 2>&1; then
       notify-error "Applying the ${child} role binding in its own namespace failed - inspect ${apply_log}"
-      exit 1
+      exit "${EXIT_APPLY_REFUSED}"
     fi
   done
   log "Applied the ${child} role binding in its own namespace"

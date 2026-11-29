@@ -58,7 +58,7 @@ line_of() {
   export ENVIRONMENT_TYPE="env"
   write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
   run apply-crds
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy applies CRDs, this is env"* ]]
   [ ! -f "${K_LOG}" ]
 }
@@ -103,7 +103,7 @@ line_of() {
   write_crd "${CRDS}/app-two/gadget-crd.yaml" gadgets.example.com
   install_mock_k_failing_dry_run
   run apply-crds
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 55 ]
   [[ "$output" == *"CRDs refused by the cluster: 2/2, none applied"* ]]
   [[ "$output" == *"  - app-one/widget-crd.yaml"* ]]
   [[ "$output" == *"  - app-two/gadget-crd.yaml"* ]]
@@ -123,7 +123,7 @@ line_of() {
   write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
   cluster_fails apply
   run apply-crds
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Applying CRDs failed"* ]]
 }
 
@@ -133,7 +133,7 @@ line_of() {
   write_crd "${CRDS}/app-two/gadget-crd.yaml" gadgets.example.com
   crd_established_after gadgets.example.com 99
   run apply-crds
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 59 ]
   [[ "$output" == *"CRDs applied but not Established within 0s: 1/2"* ]]
   [[ "$output" == *"  - gadgets.example.com"* ]]
   [[ "$output" != *"  - widgets.example.com"* ]]

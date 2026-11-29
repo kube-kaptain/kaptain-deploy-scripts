@@ -105,7 +105,7 @@ cluster_holds_previous_config() {
   export ENVIRONMENT_TYPE="env"
   cluster_holds_previous_config deployment
   run reapply-self-if-changed
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy reapplies its own manifests, this is env"* ]]
   [ ! -f "${K_LOG}" ]
   [ ! -f "${OUTCOME}" ]
@@ -215,7 +215,7 @@ cluster_holds_previous_config() {
   # The message is already out when the create is refused
   cluster_fails create
   run reapply-self-if-changed
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   grep -q -E "INFO: Starting Job run-platform-test-reapply-[0-9]+ from our updated CronJob" "${NOTIFICATIONS}"
   [[ "$output" == *"Could not start Job run-platform-test-reapply-"* ]]
   [ ! -f "${OUTCOME}" ]
@@ -308,7 +308,7 @@ cluster_holds_previous_config() {
   export HOSTNAME="run-platform-test-reapply-1790000000-abcde"
   cluster_holds_previous_config cronjob
   run reapply-self-if-changed
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 66 ]
   [[ "$output" == *"started by a reapply of our own manifests and has just had to reapply them again - not starting another"* ]]
   run grep -- "^create job" "${K_LOG}"
   [ "$status" -eq 1 ]
@@ -321,7 +321,7 @@ cluster_holds_previous_config() {
   cluster_holds_previous_config deployment
   cluster_fails apply
   run reapply-self-if-changed
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Reapplying our own manifests failed"* ]]
   [[ "$output" == *"apply-force ${SELF} takes them back"* ]]
   [ ! -f "${OUTCOME}" ]
@@ -334,5 +334,39 @@ cluster_holds_previous_config() {
   [ "$status" -ne 0 ]
   run grep -- "-R -f" "${K_LOG}"
   [ "$status" -eq 1 ]
+  [ ! -f "${OUTCOME}" ]
+}
+
+# The compare reads the cluster too, so these stop it answering only once the
+# step before the read they are about has been through
+
+cluster_stops_answering_after() {
+  local step="$1"
+  cat > "${TEST_MOCK_BIN}/${step}" << MOCK
+#!/usr/bin/env bash
+"${SCRIPTS_DIR}/${step}" "\$@" || exit \$?
+mkdir -p "\${RUN_BASE_PATH}/work/mock-k-cluster"
+touch "\${RUN_BASE_PATH}/work/mock-k-cluster/get-fails"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/${step}"
+}
+
+@test "reapply-self-if-changed fails as a cluster that could not be read when our workload cannot be read before the apply, applying nothing" {
+  cluster_holds_previous_config deployment
+  cluster_stops_answering_after compare-set
+  run reapply-self-if-changed
+  [ "$status" -eq 57 ]
+  [[ "$output" == *"Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changes it"* ]]
+  run grep -- "-R -f" "${K_LOG}"
+  [ "$status" -eq 1 ]
+  [ ! -f "${OUTCOME}" ]
+}
+
+@test "reapply-self-if-changed fails as a cluster that could not be read when our workload cannot be read after the apply" {
+  cluster_holds_previous_config deployment
+  cluster_stops_answering_after apply
+  run reapply-self-if-changed
+  [ "$status" -eq 57 ]
+  [[ "$output" == *"Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changed it"* ]]
   [ ! -f "${OUTCOME}" ]
 }

@@ -812,7 +812,7 @@ ERROR: Environment not stable after 10 seconds. Bailing...
 @test "monitor-environment fails when there is no record of when the main deploy began" {
   rm "${TEST_RUN_BASE}/work/main-deploy-began"
   run monitor-environment
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [ "$status" -ne 63 ]
   [ "$status" -ne 64 ]
   [[ "$output" == *"No record of when the main deploy began, apply-manifests has to run first"* ]]
@@ -822,7 +822,7 @@ ERROR: Environment not stable after 10 seconds. Bailing...
 @test "monitor-environment fails when there is no baseline to hold the environment to" {
   rm "${BASELINE}/restart-counts"
   run monitor-environment
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [ "$status" -ne 63 ]
   [ "$status" -ne 64 ]
   [[ "$output" == *"No baseline to hold the environment to, record-baseline has to run first"* ]]

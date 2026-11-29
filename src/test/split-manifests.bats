@@ -529,7 +529,7 @@ CRDS_STAGE="work/stages/crds"
   run split-manifests
   [ "$status" -eq 0 ]
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run in this container, refusing to run it again: ${SELF} exists"* ]]
 }
 
@@ -696,7 +696,7 @@ write_job() {
   mkdir -p "${DEPLOY}/app-gone"
   printf 'kind: ConfigMap\n' > "${DEPLOY}/app-gone/stale.yaml"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
   [ -f "${DEPLOY}/app-gone/stale.yaml" ]
   [ ! -e "${DEPLOY}/app-one" ]
@@ -709,7 +709,7 @@ write_job() {
   write_child_manifest "${SELF_NAME}"
   mkdir -p "${SELF}"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
   [ ! -e "${STAGES}" ]
 }
@@ -718,7 +718,7 @@ write_job() {
   write_child_manifest "${SELF_NAME}"
   mkdir -p "${SEED}"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
   [ ! -e "${STAGES}" ]
 }
@@ -727,7 +727,7 @@ write_job() {
   write_child_manifest "${SELF_NAME}"
   mkdir -p "${TEST_RUN_BASE}/work/child-role-binding"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
   [ ! -e "${STAGES}" ]
 }
@@ -738,7 +738,7 @@ write_job() {
   write_child_manifest run-env-a
   mark_child run-env-a
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 51 ]
   [[ "$output" == *"Run-platform's own set does not exist: ${SELF_NAME}"* ]]
   [ -f "${WORK}/run-env-a/${MARKER_NAME}" ]
   [ ! -e "${SELF}" ]
@@ -800,7 +800,7 @@ write_job() {
   write_child_manifest run-env-a
   mark_child run-env-a
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 51 ]
   [[ "$output" == *"Seed-and-compare marker in a env deploy: run-env-a/${MARKER_NAME}"* ]]
   [[ "$output" == *"Only a run-platform (meta-env) deploy holds seed-and-compare sets"* ]]
   [ -f "${WORK}/run-env-a/${MARKER_NAME}" ]
@@ -819,6 +819,6 @@ write_job() {
 @test "split-manifests fails if the work dir is missing" {
   rm -rf "${WORK}"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Manifests work directory does not exist"* ]]
 }

@@ -35,6 +35,9 @@
 # Runs once per container. If either stage is already there it refuses.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 base="${RUN_BASE_PATH:-/kd}"
 stages_dir="${base}/work/stages"
 deploy_dir="${stages_dir}/deploy"
@@ -66,13 +69,13 @@ NEEDS='
 
 if [[ ! -d "${deploy_dir}" ]]; then
   notify-error "The deploy stage does not exist, split-manifests has to run first: ${deploy_dir}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 for written_dir in "${prerequisite_dir}" "${postdeploy_dir}"; do
   if [[ -e "${written_dir}" ]]; then
     notify-error "The job stages have already been split in this container, refusing to do it again: ${written_dir} exists"
-    exit 1
+    exit "${EXIT_INTERNAL}"
   fi
 done
 
@@ -87,7 +90,7 @@ fi
 
 if ! index=$(yq -N "${INDEX}" "${manifests[@]}"); then
   notify-error "Could not read the manifests in the deploy stage to find its prerequisite and postdeploy jobs"
-  exit 1
+  exit "${EXIT_MANIFEST_UNREADABLE}"
 fi
 
 # Move a manifest from the deploy stage to the same path in another stage
@@ -136,7 +139,7 @@ for manifest in "${manifests[@]}"; do
   kind=$(awk -F'|' -v file="${manifest}" '$1 == file { print $2 }' <<< "${index}")
   if [[ "${kind}" != "Job" ]]; then
     notify-error "Named as a ${stage} job but it is not a Job (${kind:-no kind}): ${relative}"
-    exit 51
+    exit "${EXIT_MANIFEST_SET_INVALID}"
   fi
 
   if [[ "${stage}" == "postdeploy" ]]; then
@@ -148,7 +151,7 @@ for manifest in "${manifests[@]}"; do
 
   if ! job_needs=$(yq -N "${NEEDS}" "${manifest}"); then
     notify-error "Could not read what the prerequisite job needs: ${relative}"
-    exit 1
+    exit "${EXIT_MANIFEST_UNREADABLE}"
   fi
 
   move_to_stage "${manifest}" "${prerequisite_dir}"

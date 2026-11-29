@@ -39,6 +39,9 @@
 # one, so if work/baseline is already there it refuses.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 base="${RUN_BASE_PATH:-/kd}"
 manifests_dir="${base}/work/manifests"
 baseline_dir="${base}/work/baseline"
@@ -75,7 +78,7 @@ LIVE_PODS='
 
 if [[ -e "${baseline_dir}" ]]; then
   notify-error "The baseline has already been recorded in this container, refusing to record it again: ${baseline_dir} exists"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 shopt -s globstar nullglob
@@ -84,7 +87,7 @@ shopt -u globstar nullglob
 
 if [[ ${#manifests[@]} -eq 0 ]]; then
   notify-error "No manifest files found to record a baseline for in ${manifests_dir}"
-  exit 43
+  exit "${EXIT_NOTHING_DECLARED}"
 fi
 
 mkdir -p "${baseline_dir}"
@@ -92,7 +95,7 @@ mkdir -p "${baseline_dir}"
 # 1. Every workload declared, one yq for the lot
 if ! workloads=$(yq -N 'select('"${POD_TEMPLATES}"' | length > 0) | [.kind // "", .metadata.name // "", filename] | join("|")' "${manifests[@]}"); then
   notify-error "Could not read the manifests to find the workloads they declare"
-  exit 1
+  exit "${EXIT_MANIFEST_UNREADABLE}"
 fi
 
 : > "${all}.unsorted"
@@ -112,7 +115,7 @@ awk -F'|' '$1 != "Job"' "${to_check}" > "${long_running}"
 # shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment
 if ! pods=$(k get pods -o json | yq -p=json -N "${LIVE_PODS}"); then
   notify-error "Could not read the pods in ${ENVIRONMENT} to record their restart counts"
-  exit 1
+  exit "${EXIT_CLUSTER_UNREADABLE}"
 fi
 
 : > "${restart_counts}.unsorted"
@@ -127,7 +130,7 @@ while IFS='|' read -r kind name file; do
   # shellcheck disable=SC2016 # A yq expression, not shell
   if ! labelled=$(NAME="${name}" yq "${POD_TEMPLATES}"' | .[0].metadata.labels | (.app == strenv(NAME) or .["app.kubernetes.io/name"] == strenv(NAME))' "${manifests_dir}/${file}"); then
     notify-error "Could not read the pod template labels of ${kind} ${name} in ${file}"
-    exit 1
+    exit "${EXIT_MANIFEST_UNREADABLE}"
   fi
   if [[ "${labelled}" != "true" ]]; then
     log "${kind} ${name} has neither app nor app.kubernetes.io/name set to its name on its pod template, so its pods cannot be found: ${file}"
@@ -154,7 +157,7 @@ while IFS='|' read -r kind name file; do
   if ! grep -q "(NotFound)" "${error_file}"; then
     notify-error "Could not ask the cluster whether Job ${name} is already there: $(<"${error_file}")"
     rm -f "${error_file}"
-    exit 1
+    exit "${EXIT_CLUSTER_UNREADABLE}"
   fi
   printf '%s|%s|%s\n' "${kind}" "${name}" "${file}" >> "${new_jobs}"
 done < "${to_check}"

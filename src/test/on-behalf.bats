@@ -47,7 +47,7 @@ delegated() {
   export ENVIRONMENT_TYPE="env"
   delegated run-omg vendor-thing/clusterrole.yaml
   run validate-on-behalf
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy validates resources delegated to it, this is env"* ]]
   [ ! -f "${K_LOG}" ]
 }
@@ -83,7 +83,7 @@ delegated() {
   delegated run-bravo vendor-thing/clusterrole.yaml
   install_mock_k_failing_dry_run
   run validate-on-behalf
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 55 ]
   [[ "$output" == *"Delegated resources refused by the cluster: 2/2"* ]]
   [[ "$output" == *"  - run-alpha/vendor-thing/clusterrole.yaml"* ]]
   [[ "$output" == *"  - run-bravo/vendor-thing/clusterrole.yaml"* ]]
@@ -138,7 +138,7 @@ delegated() {
   export ENVIRONMENT_TYPE="env"
   delegated run-omg vendor-thing/clusterrole.yaml
   run apply-on-behalf
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy applies resources delegated to it, this is env"* ]]
   [ ! -f "${K_LOG}" ]
 }
@@ -176,7 +176,7 @@ delegated() {
   delegated run-bravo vendor-thing/clusterrole.yaml
   cluster_fails apply
   run apply-on-behalf
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Applying the cluster-scoped resources run-alpha delegated failed"* ]]
   run grep -- "run-bravo" "${K_LOG}"
   [ "$status" -eq 1 ]

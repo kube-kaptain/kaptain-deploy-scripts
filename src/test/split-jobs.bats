@@ -263,14 +263,14 @@ role_binding() {
   run split-jobs
   [ "$status" -eq 0 ]
   run split-jobs
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"The job stages have already been split in this container, refusing to do it again"* ]]
 }
 
 @test "split-jobs fails when split-manifests has not run" {
   rm -rf "${DEPLOY}"
   run split-jobs
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"The deploy stage does not exist, split-manifests has to run first"* ]]
 }
 

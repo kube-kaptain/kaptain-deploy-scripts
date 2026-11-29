@@ -52,6 +52,9 @@
 # told is there), left-alone (that same list) and candidates.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=src/scripts/lib/clean-up.bash
 source "${SCRIPT_DIR}/lib/clean-up.bash"
@@ -84,13 +87,13 @@ LIVE='.items[] | [.kind, .apiVersion, .metadata.name, ([.metadata.ownerReference
 for needed in "${eligible}" "${declared_file}"; do
   if [[ ! -f "${needed}" ]]; then
     notify-error "Clean up has not been prepared, clean-up-preparation has to run first: ${needed}"
-    exit 1
+    exit "${EXIT_INTERNAL}"
   fi
 done
 
 if [[ ! -f "${policy_file}" ]]; then
   notify-error "No clean up policy to go by, validate-container has to run first: ${policy_file}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 # Nothing is removed unless the policy can be read and says exactly "enabled".
@@ -105,7 +108,7 @@ fi
 if ! policy_as_written=$(yq '(.spec.main.environment.cleanUp.policy // "dryrun") | @json' "${policy_file}" 2> "${cleanup_dir}/policy.err"); then
   notify-error "Could not read the clean up policy, so nothing is removed: ${policy_file}
 $(head -n 3 "${cleanup_dir}/policy.err")"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 case "${policy_as_written}" in
   '"dryrun"')
@@ -116,20 +119,20 @@ case "${policy_as_written}" in
     ;;
   *)
     notify-error "Clean up policy is neither dryrun nor enabled, so nothing is removed: ${policy_as_written}"
-    exit 1
+    exit "${EXIT_INTERNAL}"
     ;;
 esac
 
 if ! tolerated=$(yq -N "${TOLERATED}" "${policy_file}" 2> "${cleanup_dir}/policy.err"); then
   notify-error "Could not read cleanUp.additionalResources, so nothing is removed: ${policy_file}
 $(head -n 3 "${cleanup_dir}/policy.err")"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 rm -f "${cleanup_dir}/policy.err"
 
 if [[ ! -s "${declared_file}" ]]; then
   notify-error "Nothing namespaced is declared, so everything in the namespace would be a candidate: refusing to go on"
-  exit 43
+  exit "${EXIT_NOTHING_DECLARED}"
 fi
 
 mkdir -p "${work_dir}"
@@ -185,7 +188,7 @@ fi
 # What is live, of those kinds only
 if ! live=$(k get "${resources}" -o json 2> "${work_dir}/live.err" | yq -p=json -N "${LIVE}"); then
   notify-error "Could not read what is in the namespace - inspect ${work_dir}/live.err"
-  exit 1
+  exit "${EXIT_CLUSTER_UNREADABLE}"
 fi
 rm -f "${work_dir}/live.err"
 printf '%s\n' "${live}" | LC_ALL=C sort > "${live_file}"
@@ -307,5 +310,5 @@ if [[ ${#failed[@]} -gt 0 ]]; then
   done
   message+=$'\n'"Inspect ${work_dir}/delete.log"
   notify-error "${message}"
-  exit 65
+  exit "${EXIT_CLEAN_UP_FAILED}"
 fi

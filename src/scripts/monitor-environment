@@ -76,6 +76,9 @@
 # environment, and deploy says so.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=src/scripts/lib/poll.bash
 source "${SCRIPT_DIR}/lib/poll.bash"
@@ -186,13 +189,13 @@ ACTIVE_REPLICASETS='
 for needed in "${long_running}" "${new_jobs}" "${restart_counts}" "${pod_uids}"; do
   if [[ ! -f "${needed}" ]]; then
     notify-error "No baseline to hold the environment to, record-baseline has to run first: ${needed}"
-    exit 1
+    exit "${EXIT_INTERNAL}"
   fi
 done
 
 if [[ ! -f "${main_deploy_began}" ]]; then
   notify-error "No record of when the main deploy began, apply-manifests has to run first: ${main_deploy_began}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 # "pod" or "pods", "is" or "are", "time" or "times", for the number given
@@ -216,7 +219,7 @@ done < "${long_running}"
 if [[ ${#workload_manifests[@]} -gt 0 ]]; then
   if ! declared=$(yq -N "${DECLARED_WORKLOAD}" "${workload_manifests[@]}"); then
     notify-error "Could not read the declared workloads to watch them"
-    exit 1
+    exit "${EXIT_MANIFEST_UNREADABLE}"
   fi
   while IFS='|' read -r kind name app_label name_label; do
     [[ -n "${kind}" ]] || continue
@@ -247,7 +250,7 @@ done < "${new_jobs}"
 if [[ ${#job_manifests[@]} -gt 0 ]]; then
   if ! declared=$(yq -N "${DECLARED_JOB}" "${job_manifests[@]}"); then
     notify-error "Could not read the declared Jobs to watch them"
-    exit 1
+    exit "${EXIT_MANIFEST_UNREADABLE}"
   fi
   while IFS='|' read -r name suspended wait_for; do
     [[ -n "${name}" ]] || continue
@@ -541,7 +544,7 @@ while true; do
     done
     notify-error "${message}"
     rm -f "${error_file}"
-    exit 63
+    exit "${EXIT_ENVIRONMENT_UNRECOVERABLE}"
   fi
 
   if [[ ${now} -ge ${deadline} ]]; then
@@ -552,7 +555,7 @@ while true; do
     done
     notify-error "${message}"
     rm -f "${error_file}"
-    exit 64
+    exit "${EXIT_ENVIRONMENT_NOT_STABLE}"
   fi
 
   # Never past the end of the wait, so giving up comes on time

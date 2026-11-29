@@ -17,13 +17,13 @@ teardown() {
 @test "decrypt-secret rejects files without known suffix" {
   echo "some content" > "${TEST_RUN_BASE}/secrets/unknown.xyz"
   run decrypt-secret "unknown.xyz" ".xyz"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Decrypt provider not found"* ]]
 }
 
 @test "decrypt-secret rejects nonexistent file" {
   run decrypt-secret "nonexistent.sha256.aes256" ".sha256.aes256"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"does not exist"* ]]
 }
 

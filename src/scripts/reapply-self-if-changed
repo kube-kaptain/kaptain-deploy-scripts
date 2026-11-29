@@ -44,9 +44,12 @@
 # set is applied by its run-platform, never by itself.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy reapplies its own manifests, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -89,15 +92,21 @@ fi
 
 notify-info "Our manifests differ from our resources ($(differences_summary "${differences}")). Reapplying, which will cause a restart. This check should pass after that."
 
-before=$(own_template)
+if ! before=$(own_template); then
+  notify-error "Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changes it"
+  exit "${EXIT_CLUSTER_UNREADABLE}"
+fi
 
 if ! apply "${self_dir}" > "${apply_log}" 2>&1; then
   notify-error "Reapplying our own manifests failed - inspect ${apply_log}
 If it reports a conflict with another field manager, these were last applied by hand: apply-force ${self_dir} takes them back."
-  exit 1
+  exit "${EXIT_APPLY_REFUSED}"
 fi
 
-after=$(own_template)
+if ! after=$(own_template); then
+  notify-error "Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changed it"
+  exit "${EXIT_CLUSTER_UNREADABLE}"
+fi
 
 if [[ "${before}" == "${after}" ]]; then
   notify-info "Reapplied our own manifests. Nothing that runs this pod changed, so no restart is coming after all - carrying on with the deploy."
@@ -114,7 +123,7 @@ fi
 # is going round in circles, so it stops rather than start another.
 if [[ "${HOSTNAME:-}" == *-reapply-* ]]; then
   notify-error "This Job was started by a reapply of our own manifests and has just had to reapply them again - not starting another"
-  exit 1
+  exit "${EXIT_REAPPLIED_AGAIN}"
 fi
 
 # The deployer CronJob is named for the run-platform, so that is its name.
@@ -125,7 +134,7 @@ notify-info "Starting Job ${job} from our updated CronJob to carry on with the d
 
 if ! k create job --from="cronjob/${ENVIRONMENT}" "${job}" >> "${apply_log}" 2>&1; then
   notify-error "Could not start Job ${job} from our updated CronJob - inspect ${apply_log}"
-  exit 1
+  exit "${EXIT_APPLY_REFUSED}"
 fi
 
 echo "handed-over" > "${outcome}"

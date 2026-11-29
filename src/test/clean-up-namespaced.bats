@@ -431,7 +431,7 @@ Inspect ${WORKING}/delete.log" ]
 @test "clean-up-namespaced fails when clean up has not been prepared" {
   rm "${CLEANUP}/eligible-namespaced"
   run clean-up-namespaced
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Clean up has not been prepared, clean-up-preparation has to run first"* ]]
   [ ! -e "${K_LOG}" ]
 }
@@ -439,7 +439,7 @@ Inspect ${WORKING}/delete.log" ]
 @test "clean-up-namespaced fails when there is no policy to go by" {
   rm "${POLICY_FILE}"
   run clean-up-namespaced
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"No clean up policy to go by, validate-container has to run first"* ]]
   [ ! -e "${K_LOG}" ]
 }
@@ -460,7 +460,7 @@ only_a_dry_run() {
 
 # The step failed before asking the cluster anything at all
 stopped_before_the_cluster() {
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [ ! -e "${K_LOG}" ]
 }
 
@@ -535,7 +535,7 @@ stopped_before_the_cluster() {
   live Service v1 stray
   printf 'spec:\n  main:\n    environment:\n      cleanUp:\n        policy: dryrun\n---\nspec:\n  main:\n    environment:\n      cleanUp:\n        policy: enabled\n' > "${POLICY_FILE}"
   run clean-up-namespaced
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   run grep -- "^delete " "${K_LOG}"
   [ "$status" -ne 0 ]
 }
@@ -545,7 +545,7 @@ stopped_before_the_cluster() {
   policy enabled
   live Service v1 api
   run clean-up-namespaced
-  [ "$status" -eq 43 ]
+  [ "$status" -eq 48 ]
   [[ "$output" == *"Nothing namespaced is declared, so everything in the namespace would be a candidate"* ]]
   [ ! -e "${K_LOG}" ]
 }
@@ -555,7 +555,7 @@ stopped_before_the_cluster() {
   live Service v1 stray
   touch "${CLUSTER}/namespace-fails"
   run clean-up-namespaced
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 57 ]
   [[ "$output" == *"Could not read what is in the namespace"* ]]
   run grep -- "^delete " "${K_LOG}"
   [ "$status" -eq 1 ]

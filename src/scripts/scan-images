@@ -8,9 +8,12 @@
 # "after" list is kept beside it for notify-images-changed to compare.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ $# -ne 1 ]]; then
   echo "Usage: scan-images <label>" >&2
-  exit 42
+  exit "${EXIT_INTERNAL}"
 fi
 
 label="$1"

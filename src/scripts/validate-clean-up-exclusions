@@ -35,6 +35,9 @@
 # Every problem is reported before failing. Exit 53.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=src/scripts/lib/clean-up.bash
 source "${SCRIPT_DIR}/lib/clean-up.bash"
@@ -189,7 +192,7 @@ if [[ ${#problems[@]} -gt 0 ]]; then
     message+=$'\n'"  - ${problem}"
   done
   notify-error "${message}"
-  exit 53
+  exit "${EXIT_CLEAN_UP_EXCLUSIONS_INVALID}"
 fi
 
 log "Validated ${files_read} file(s) with ${lines_read} line(s) naming what clean up never touches"

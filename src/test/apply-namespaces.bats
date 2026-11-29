@@ -47,7 +47,7 @@ write_namespace() {
   export ENVIRONMENT_TYPE="env"
   write_namespace "${NAMESPACES}/run-env-a/namespace.yaml" run-env-a
   run apply-namespaces
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy applies Namespaces, this is env"* ]]
   [ ! -f "${K_LOG}" ]
 }
@@ -78,7 +78,7 @@ write_namespace() {
   write_namespace "${NAMESPACES}/run-env-b/namespace.yaml" run-env-b
   install_mock_k_failing_dry_run
   run apply-namespaces
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 55 ]
   [[ "$output" == *"Namespaces refused by the cluster: 2/2, none applied"* ]]
   [[ "$output" == *"  - run-env-a/namespace.yaml"* ]]
   [[ "$output" == *"  - run-env-b/namespace.yaml"* ]]
@@ -98,6 +98,6 @@ write_namespace() {
   write_namespace "${NAMESPACES}/run-env-a/namespace.yaml" run-env-a
   cluster_fails apply
   run apply-namespaces
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Applying Namespaces failed"* ]]
 }

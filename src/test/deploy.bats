@@ -796,6 +796,7 @@ job_among_the_fixtures() {
     run deploy
     [ "$status" -eq "${code}" ]
     grep -q "^FAILURE: Unhandled error during 'Applying manifests', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+    grep -q "Command: monitor-environment$" "${TEST_RUN_BASE}/work/notifications.log"
     [[ "$output" != *"Deployment error"* ]]
     [[ "$output" != *"Internal error"* ]]
     [[ "$output" != *"Deployment complete"* ]]
@@ -811,6 +812,29 @@ MOCK
   run deploy
   [ "$status" -eq 1 ]
   grep -q "^FAILURE: Unhandled error during 'Preparing manifests', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "Command: prepare-manifests$" "${TEST_RUN_BASE}/work/notifications.log"
+}
+
+# The step that failed is named as it was called, whatever its exit code
+
+@test "deploy names the step that failed in what it reports, with the arguments it was given" {
+  cat > "${TEST_MOCK_BIN}/apply-jobs" << 'MOCK'
+#!/usr/bin/env bash
+exit 61
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/apply-jobs"
+  run deploy
+  [ "$status" -eq 61 ]
+  grep -q "Command: apply-jobs prerequisite$" "${TEST_RUN_BASE}/work/notifications.log"
+}
+
+@test "deploy names the step that failed, not one that went before it and passed" {
+  install_mock_monitor_environment 64
+  run deploy
+  [ "$status" -eq 64 ]
+  grep -q "Command: monitor-environment$" "${TEST_RUN_BASE}/work/notifications.log"
+  run grep -c "Command:" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$output" -eq 1 ]
 }
 
 @test "deploy reports a refused main apply as a deployment error with its own exit code, not as unhandled" {

@@ -68,7 +68,10 @@ run() {
     kill -0 "${CHILD_PID}" 2>/dev/null || break
   done
   CHILD_PID=""
-  RUN_COMMAND=""
+  # Kept when the command failed: handle_err names it in what it reports
+  if [[ ${rc} -eq 0 ]]; then
+    RUN_COMMAND=""
+  fi
   return ${rc}
 }
 

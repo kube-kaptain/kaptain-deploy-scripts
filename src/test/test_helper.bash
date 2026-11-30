@@ -750,16 +750,24 @@ MOCK
   chmod +x "${TEST_MOCK_BIN}/monitor-environment"
 }
 
-# A clean-up-environment that does nothing and succeeds, or exits with the code
-# given. It writes its name to the k log, so a test can tell what it came after.
-install_mock_clean_up_environment() {
-  local exit_code="${1:-0}"
-  cat > "${TEST_MOCK_BIN}/clean-up-environment" << MOCK
+# A clean up step (clean-up-preparation, clean-up-namespaced) that does nothing
+# and succeeds, or exits with the code given. It writes its name to the k log,
+# so a test can tell what it came after.
+install_mock_clean_up_step() {
+  local step="$1"
+  local exit_code="${2:-0}"
+  cat > "${TEST_MOCK_BIN}/${step}" << MOCK
 #!/usr/bin/env bash
-echo "clean-up-environment" >> "\${RUN_BASE_PATH}/work/k-commands.log"
+echo "${step}" >> "\${RUN_BASE_PATH}/work/k-commands.log"
 exit ${exit_code}
 MOCK
-  chmod +x "${TEST_MOCK_BIN}/clean-up-environment"
+  chmod +x "${TEST_MOCK_BIN}/${step}"
+}
+
+# Every clean up step deploy calls, each doing nothing and succeeding
+install_mock_clean_up() {
+  install_mock_clean_up_step clean-up-preparation
+  install_mock_clean_up_step clean-up-namespaced
 }
 
 install_mock_notify_images_changed() {

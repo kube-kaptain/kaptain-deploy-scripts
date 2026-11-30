@@ -13,7 +13,7 @@ setup() {
   install_mock_scan_images
   install_mock_notify_images_changed
   install_mock_monitor_environment
-  install_mock_clean_up_environment
+  install_mock_clean_up
   copy_fixture_manifests
   copy_fixture_templates
   copy_fixture_secrets
@@ -739,7 +739,7 @@ job_among_the_fixtures() {
   job_among_the_fixtures postdeploy-job-announce.yaml
   run deploy
   [ "$status" -eq 63 ]
-  [[ "$output" == *"Deployment error during 'Applying manifests'"* ]]
+  [[ "$output" == *"Deployment error during 'Checking stability'"* ]]
   [[ "$output" != *"please report upstream"* ]]
   [[ "$output" != *"Deployment complete"* ]]
   run grep -- "-R -f ${TEST_RUN_BASE}/work/stages/postdeploy" "${K_LOG}"
@@ -750,7 +750,7 @@ job_among_the_fixtures() {
   install_mock_monitor_environment 64
   run deploy
   [ "$status" -eq 64 ]
-  [[ "$output" == *"Deployment error during 'Applying manifests'"* ]]
+  [[ "$output" == *"Deployment error during 'Checking stability'"* ]]
   [[ "$output" != *"please report upstream"* ]]
   [[ "$output" != *"Deployment complete"* ]]
 }
@@ -768,7 +768,7 @@ job_among_the_fixtures() {
     install_mock_monitor_environment "${code}"
     run deploy
     [ "$status" -eq "${code}" ]
-    grep -q "^FAILURE: Deployment error during 'Applying manifests'$" "${TEST_RUN_BASE}/work/notifications.log"
+    grep -q "^FAILURE: Deployment error during 'Checking stability'$" "${TEST_RUN_BASE}/work/notifications.log"
     [[ "$output" != *"Internal error"* ]]
     [[ "$output" != *"Unhandled error"* ]]
     [[ "$output" != *"please report upstream"* ]]
@@ -779,7 +779,7 @@ job_among_the_fixtures() {
   install_mock_monitor_environment 42
   run deploy
   [ "$status" -eq 42 ]
-  grep -q "^FAILURE: Internal error during 'Applying manifests', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "^FAILURE: Internal error during 'Checking stability', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
   [[ "$output" != *"Deployment error"* ]]
   [[ "$output" != *"Unhandled error"* ]]
   [[ "$output" != *"Deployment complete"* ]]
@@ -795,7 +795,7 @@ job_among_the_fixtures() {
     install_mock_monitor_environment "${code}"
     run deploy
     [ "$status" -eq "${code}" ]
-    grep -q "^FAILURE: Unhandled error during 'Applying manifests', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+    grep -q "^FAILURE: Unhandled error during 'Checking stability', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
     grep -q "Command: monitor-environment$" "${TEST_RUN_BASE}/work/notifications.log"
     [[ "$output" != *"Deployment error"* ]]
     [[ "$output" != *"Internal error"* ]]
@@ -842,7 +842,7 @@ MOCK
   run deploy
   [ "$status" -eq 56 ]
   [[ "$output" == *"Apply failed for run-test-env"* ]]
-  grep -q "^FAILURE: Deployment error during 'Applying manifests'$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "^FAILURE: Deployment error during 'Main deploy'$" "${TEST_RUN_BASE}/work/notifications.log"
   [[ "$output" != *"please report upstream"* ]]
 }
 
@@ -905,11 +905,13 @@ MOCK
   job_ends "${stages}/postdeploy/postdeploy-job-announce.yaml" Complete
   run deploy
   [ "$status" -eq 0 ]
-  local checked cleaned after
+  local checked prepared cleaned after
   checked=$(line_of "^monitor-environment$")
-  cleaned=$(line_of "^clean-up-environment$")
+  prepared=$(line_of "^clean-up-preparation$")
+  cleaned=$(line_of "^clean-up-namespaced$")
   after=$(line_of "-R -f ${stages}/postdeploy")
-  [ "${checked}" -lt "${cleaned}" ]
+  [ "${checked}" -lt "${prepared}" ]
+  [ "${prepared}" -lt "${cleaned}" ]
   [ "${cleaned}" -lt "${after}" ]
 }
 
@@ -918,19 +920,31 @@ MOCK
   install_mock_monitor_environment 64
   run deploy
   [ "$status" -eq 64 ]
-  run grep -- "^clean-up-environment$" "${K_LOG}"
+  run grep -- "^clean-up-" "${K_LOG}"
   [ "$status" -eq 1 ]
 }
 
 @test "deploy fails, and runs no postdeploy jobs, when a clean up step fails" {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
-  install_mock_clean_up_environment 50
+  install_mock_clean_up_step clean-up-namespaced 65
   job_among_the_fixtures postdeploy-job-announce.yaml
   run deploy
-  [ "$status" -eq 50 ]
-  [[ "$output" == *"Deployment error during 'Cleaning up'"* ]]
+  [ "$status" -eq 65 ]
+  [[ "$output" == *"Deployment error during 'Cleaning up namespaced resources'"* ]]
+  grep -q "Command: clean-up-namespaced$" "${TEST_RUN_BASE}/work/notifications.log"
   [[ "$output" != *"Deployment complete"* ]]
   run grep -- "-R -f ${TEST_RUN_BASE}/work/stages/postdeploy" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy stops the clean up at a step that fails, naming that step's phase" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  install_mock_clean_up_step clean-up-preparation 57
+  run deploy
+  [ "$status" -eq 57 ]
+  [[ "$output" == *"Deployment error during 'Preparing for clean up'"* ]]
+  grep -q "Command: clean-up-preparation$" "${TEST_RUN_BASE}/work/notifications.log"
+  run grep -- "^clean-up-namespaced$" "${K_LOG}"
   [ "$status" -eq 1 ]
 }
 
@@ -944,7 +958,7 @@ MOCK
 }
 
 @test "deploy runs the real clean up against what it declared, by the policy it was built with" {
-  rm "${TEST_MOCK_BIN}/clean-up-environment"
+  rm "${TEST_MOCK_BIN}/clean-up-preparation" "${TEST_MOCK_BIN}/clean-up-namespaced"
   # The policy validate-container would have extracted, were it not a mock here
   mkdir -p "${TEST_RUN_BASE}/work/cleanup" "${TEST_RUN_BASE}/work/mock-k-cluster/namespace"
   printf 'apiVersion: kaptain.org/1.39\nkind: kubernetes-run-environment\nspec:\n  main:\n    environment:\n      cleanUp:\n        policy: dryrun\n' \
@@ -991,7 +1005,7 @@ MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
   [ "$status" -ne 0 ]
-  grep -q "^FAILURE: Deployment error during 'Applying manifests'" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "^FAILURE: Deployment error during 'Main deploy'" "${TEST_RUN_BASE}/work/notifications.log"
   ! grep -q "^ERROR: Deployment error" "${TEST_RUN_BASE}/work/notifications.log"
   ! grep -q "^SUCCESS:" "${TEST_RUN_BASE}/work/notifications.log"
 }

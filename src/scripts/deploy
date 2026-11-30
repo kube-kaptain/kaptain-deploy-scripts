@@ -9,11 +9,22 @@ set -euo pipefail
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
 
-# Phase tracking and signal handling
-UNINTERRUPTIBLE=false
-SHUTDOWN_REQUESTED=false
-ERROR_EXIT_CODE=0
+# Phases, locks and signal handling.
+#
+# A phase is where the deploy is, by name. It changes as often as there is
+# something new to name, and changing it is never a place the deploy stops.
+#
+# A lock is a run of phases that a SIGTERM may not cut short. One that arrives
+# inside a lock is held, and releasing the lock is the one place it is then
+# honoured. Outside a lock a SIGTERM stops the deploy at once.
 PHASE="Pre-validation"
+# The lock held, by name. Empty outside one.
+LOCK=""
+SHUTDOWN_REQUESTED=false
+# Where the deploy was when the SIGTERM being held came in: phase and lock, as
+# a message names them
+SHUTDOWN_REQUESTED_DURING=""
+ERROR_EXIT_CODE=0
 CHILD_PID=""
 RUN_COMMAND=""
 # Set once a failure has been reported: which phase failed, and when, in
@@ -87,18 +98,39 @@ phase_named() {
 }
 
 change_phase() {
+  PHASE="$1"
+}
+
+# Take a lock, by name: from here to unlock a SIGTERM is held
+lock() {
+  if [[ -n "${LOCK}" ]]; then
+    notify-error "Asked for the '$1' lock while still holding the '${LOCK}' lock"
+    return "${EXIT_INTERNAL}"
+  fi
+  LOCK="$1"
+}
+
+# Release the lock, and honour a SIGTERM that came while it was held
+unlock() {
+  if [[ -z "${LOCK}" ]]; then
+    notify-error "Asked to release a lock when none is held"
+    return "${EXIT_INTERNAL}"
+  fi
   if [[ "${SHUTDOWN_REQUESTED}" == "true" ]]; then
-    notify-info "Shutdown requested during $(phase_named) but deferred - now finished and respecting SIGTERM"
+    notify-info "Shutdown requested during ${SHUTDOWN_REQUESTED_DURING} but deferred - now finished and respecting SIGTERM"
     notify-info "Expect a new environment version to complete deployment"
     exit 0
   fi
-  UNINTERRUPTIBLE="$1"
-  PHASE="$2"
+  LOCK=""
 }
 
 handle_term() {
-  if [[ "${UNINTERRUPTIBLE}" == "true" ]]; then
-    notify-info "SIGTERM received during $(phase_named) - deferring until complete"
+  if [[ -n "${LOCK}" ]]; then
+    notify-info "SIGTERM received during $(phase_named) in '${LOCK}' lock - deferring until complete"
+    # The first one is the one that was asked for: a second changes nothing
+    if [[ "${SHUTDOWN_REQUESTED}" != "true" ]]; then
+      SHUTDOWN_REQUESTED_DURING="$(phase_named) in '${LOCK}' lock"
+    fi
     SHUTDOWN_REQUESTED=true
   else
     notify-info "SIGTERM received during $(phase_named) - shutting down"
@@ -122,7 +154,8 @@ trap 'handle_int' INT
 
 handle_err() {
   ERROR_EXIT_CODE=$?
-  UNINTERRUPTIBLE=false
+  # A failure ends whatever lock was held: nothing is left to protect
+  LOCK=""
   local line_no="${BASH_LINENO[0]}"
   local command="${RUN_COMMAND:-${BASH_COMMAND}}"
 
@@ -158,8 +191,7 @@ Check pod logs for more detail or exec in and inspect the audit directory."
   notify-failure "${message}"
 
   # What follows is the wait for someone to look, not the phase that failed,
-  # and a SIGTERM during it has to say so. Set directly: change_phase would
-  # exit 0 on a pending shutdown, and this has to keep the failure's code.
+  # and a SIGTERM during it has to say so
   if [[ -z "${FAILED_PHASE}" ]]; then
     FAILED_PHASE="${PHASE}"
     FAILED_AT=$(date -u '+%s')
@@ -251,10 +283,10 @@ mkdir -p "${audit}"
 mkdir -p "${audit}/kubectl"  # Optimise 'k' process
 find "${work}"
 
-change_phase false "Preparing manifests"
+change_phase "Preparing manifests"
 run prepare-manifests
 
-change_phase false "Processing secrets"
+change_phase "Processing secrets"
 run decrypt-secrets
 # A validator says no with any failing exit, having listed the names itself
 # shellcheck disable=SC2154 # TOKEN_NAME_STYLE set by environment build process
@@ -268,24 +300,25 @@ run assemble-secrets
 # the dirs each step applies from: the stages, and on a run-platform self and
 # seed/*. Before validation because it deletes the seed-and-compare markers,
 # which are not real manifests and would fail it.
-change_phase false "Splitting manifests"
+change_phase "Splitting manifests"
 run split-manifests
 
 # CRDs and Namespaces go in before anything else is even validated. A resource
 # of a custom kind cannot be dry-run until its CRD is in the cluster, and
 # nothing can be dry-run into a namespace that is not there. Each is dry-run
-# and applied as one step, CRDs first, and each is its own uninterruptible
-# phase: a SIGTERM during the CRDs is honoured before the Namespaces start.
-# Only a run-platform brings either.
+# and applied as one step, CRDs first, and the two are one lock: once the CRDs
+# have started, the Namespaces go in too. Only a run-platform brings either.
 # shellcheck disable=SC2154 # ENVIRONMENT_TYPE set by final environment image build, validated by validate-environment
 if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
-  change_phase true "Applying CRDs"
+  lock "Cluster foundations"
+  change_phase "Applying CRDs"
   run apply-crds
-  change_phase true "Applying namespaces"
+  change_phase "Applying namespaces"
   run apply-namespaces
+  unlock
 fi
 
-change_phase false "Validating manifests"
+change_phase "Validating manifests"
 run validate-manifests
 # Two things a run-platform applies that are not in the tree, each validated
 # its own way. A child's role binding in the child's own namespace, which k
@@ -304,15 +337,17 @@ fi
 # After validation, so the manifests it reads are known to be sound, and before
 # anything that runs is applied: only CRDs and Namespaces are in by now, and
 # they restart nothing. Nothing reads it yet.
-change_phase false "Recording the baseline"
+change_phase "Recording the baseline"
 run record-baseline
 
 # A run-platform looks at itself before it deploys anything, so that it never
 # does so on stale config or secrets. Only CRDs and Namespaces are in by now,
 # and they use none of it.
 if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
-  change_phase true "Reapplying own manifests if changed"
+  lock "Own manifests"
+  change_phase "Reapplying own manifests if changed"
   run reapply-self-if-changed
+  unlock
 
   case "$(<"${work}/self-outcome")" in
     continue)
@@ -322,7 +357,7 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
       # is replacing this pod with one that mounts the new config. That pod
       # does the deploy. This one must not, and it must not exit either: the
       # container would restart in the same pod, still on the old config.
-      change_phase false "Waiting to be replaced"
+      change_phase "Waiting to be replaced"
       notify-info "Waiting up to ${SELF_REPLACEMENT_WAIT} seconds to be replaced by an up-to-date pod from our reapplied manifests"
       interruptible_sleep "${SELF_REPLACEMENT_WAIT}"
       notify-error "Reapplied our own manifests ${SELF_REPLACEMENT_WAIT}s ago and this pod has not been replaced - the new pod is probably failing to start"
@@ -330,7 +365,7 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
       ;;
     handed-over)
       # Job mode: a new Job, started from the reapplied CronJob, does the deploy
-      change_phase false "Handed over"
+      change_phase "Handed over"
       exit 0
       ;;
     *)
@@ -340,44 +375,73 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
   esac
 fi
 
-change_phase true "Applying manifests"
+# Everything that changes what runs is one lock. Once the first of it has
+# started the rest follows, so the environment is never left part way between
+# two versions by being told to stop.
+lock "Deploy"
+
 # Before anything else: the prerequisite Jobs and what they need, applied
 # together and waited for. One that fails stops the deploy with nothing else
 # changed.
+change_phase "Running prerequisite jobs"
 run apply-jobs prerequisite
+
 # On a run-platform, what its children need of it goes in first, before any
 # child's deployer: each child's role binding in its own namespace, then the
 # cluster-scoped resources each child has delegated
 if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
+  change_phase "Applying on behalf of children"
   run apply-child-role-bindings
   run apply-on-behalf
 fi
+
+change_phase "Main deploy"
 run apply-manifests
+
 # After the rest of the run-platform is applied: child environments marked
 # seed-and-compare are seeded, or reapplied only if something real changed
 if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
+  change_phase "Reapplying seeds if changed"
   run reapply-seeds-if-changed
 fi
+
+unlock
+
 # Everything declared has to come up and stay up, what this deploy changed and
 # what it did not, with no pod restarting, before the deploy is any good. It
 # says what it finds itself and exits 63 for something that cannot get better
-# or 64 for running out of time.
+# or 64 for running out of time. It only watches, so it holds no lock: a deploy
+# that is going badly is better stopped at once.
+change_phase "Checking stability"
 run monitor-environment
 
 # With everything declared up and stable, clean up: what is there and no
-# longer declared goes. A phase of its own, and a step of it that fails fails
-# the deploy.
-change_phase true "Cleaning up"
-run clean-up-environment
+# longer declared goes. Every step of it is one lock, and a step that fails
+# stops the clean up there and fails the deploy.
+lock "Clean up"
+
+# What the cluster serves, which of it clean up may look at, and what is
+# declared, laid out in work/cleanup for every step after it
+change_phase "Preparing for clean up"
+run clean-up-preparation
+
+# What is in our own namespace and not declared
+change_phase "Cleaning up namespaced resources"
+run clean-up-namespaced
+
+unlock
 
 # After everything else is in and stable: the postdeploy Jobs, waited for
 # unless they say not to. One that fails fails the deploy, with the rest of it
-# live.
-change_phase true "Running postdeploy jobs"
+# live. A lock of their own: once they have started they are seen through.
+lock "Postdeploy jobs"
+change_phase "Running postdeploy jobs"
 run apply-jobs postdeploy
 # TODO apply in a more sophisticated way
 # TODO clean up stuff we don't have declared - leave the environment exactly as declared
+unlock
 
+change_phase "Reporting"
 run scan-images "after"
 
 run notify-images-changed
@@ -385,7 +449,7 @@ run notify-images-changed
 elapsed=$(( $(date -u '+%s') - start_seconds ))
 notify-success "Deployment complete for ${ENVIRONMENT} version ${VERSION} in ${elapsed} seconds"
 
-change_phase false "Complete"
+change_phase "Complete"
 
 # Sleep behavior depends on DEPLOY_MODE
 # shellcheck disable=SC2154 # DEPLOY_MODE set by environment, validated by validate-environment

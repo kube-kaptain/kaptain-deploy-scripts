@@ -17,9 +17,9 @@
 # long as nothing changes.
 #
 # When a different message then arrives, the dots are ended with a newline and
-# "Prior message repeated N times over Ms" is sent ahead of it. N is how many
-# times the prior message was held back, M the seconds from when it was first
-# sent to now, when its successor arrived. A prior message that was never held
+# "Prior message repeated N times over M seconds" is sent ahead of it. N is how
+# many times the prior message was held back, M the seconds from when it was
+# first sent to now, when its successor arrived. A prior message that was never held
 # back gets no such line.
 #
 # Nothing is flushed at the end and nothing needs to be: whatever waits ends by
@@ -40,6 +40,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
 
 if [[ $# -ne 2 || -z "$1" || -z "$2" ]]; then
   echo "Usage: notify-once <purpose> <message>" >&2
@@ -95,7 +97,7 @@ if [[ -n "${last_checksum}" ]]; then
       times="time"
     fi
     printf '\n'
-    notify-info "Prior message repeated ${held_back} ${times} over $((now - first_sent))s"
+    notify-info "Prior message repeated ${held_back} ${times} over $(seconds_said "$((now - first_sent))")"
   fi
 fi
 

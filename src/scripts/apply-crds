@@ -29,6 +29,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
 
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy applies CRDs, this is ${ENVIRONMENT_TYPE:-unset}"
@@ -105,7 +107,7 @@ while true; do
   fi
 
   if [[ $(date -u '+%s') -ge ${deadline} ]]; then
-    message="CRDs applied but not Established within ${established_wait}s: ${#pending[@]}/${#crds[@]}"
+    message="CRDs applied but not Established within $(seconds_said "${established_wait}"): ${#pending[@]}/${#crds[@]}"
     for crd_name in "${pending[@]}"; do
       message+=$'\n'"  - ${crd_name}"
     done

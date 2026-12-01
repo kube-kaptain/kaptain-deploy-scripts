@@ -147,7 +147,7 @@ MOCK
 
   # Until it says it is waiting after the failure
   local tries=0
-  until grep -q "Sleeping 30s before exit" "${TEST_RUN_BASE}/work/notifications.log" 2>/dev/null; do
+  until grep -q "Sleeping 30 seconds before exit" "${TEST_RUN_BASE}/work/notifications.log" 2>/dev/null; do
     tries=$((tries + 1))
     [ "${tries}" -lt 200 ]
     sleep 0.1

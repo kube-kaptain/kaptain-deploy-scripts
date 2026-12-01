@@ -10,6 +10,14 @@ setup() {
   source "${SCRIPTS_DIR}/lib/timestamp.bash"
 }
 
+@test "seconds_said spells the unit out, and says second for exactly one" {
+  [ "$(seconds_said 0)" = "0 seconds" ]
+  [ "$(seconds_said 1)" = "1 second" ]
+  [ "$(seconds_said 2)" = "2 seconds" ]
+  [ "$(seconds_said 600)" = "600 seconds" ]
+  [ "$(seconds_said 86400)" = "86400 seconds" ]
+}
+
 @test "roughly_ago counts in seconds under a minute" {
   [ "$(roughly_ago 0)" = "~0 seconds ago" ]
   [ "$(roughly_ago 1)" = "~1 second ago" ]

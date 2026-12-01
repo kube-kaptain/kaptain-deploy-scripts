@@ -5,6 +5,17 @@
 # Human-readable timestamp formatting.
 # Sources: do not execute directly.
 
+# A number of seconds as a message says it: "1 second", "42 seconds". Every
+# message that gives a time in seconds says it this way.
+seconds_said() {
+  local seconds="$1"
+  if [[ ${seconds} -eq 1 ]]; then
+    printf '1 second'
+  else
+    printf '%s seconds' "${seconds}"
+  fi
+}
+
 # How long ago something was, roughly, from the seconds since: the largest
 # whole unit, rounded down. "~42 seconds ago", "~1 hour ago", "~3 days ago"
 roughly_ago() {

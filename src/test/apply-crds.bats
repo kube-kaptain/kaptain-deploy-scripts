@@ -134,7 +134,7 @@ line_of() {
   crd_established_after gadgets.example.com 99
   run apply-crds
   [ "$status" -eq 59 ]
-  [[ "$output" == *"CRDs applied but not Established within 0s: 1/2"* ]]
+  [[ "$output" == *"CRDs applied but not Established within 0 seconds: 1/2"* ]]
   [[ "$output" == *"  - gadgets.example.com"* ]]
   [[ "$output" != *"  - widgets.example.com"* ]]
 }

@@ -250,3 +250,18 @@ SCRIPTS_DIR="/kd/bin"
   run "${SCRIPTS_DIR}/notify-failure-echo"
   [ "$status" -eq 42 ]
 }
+
+# A dispatcher that took too long says so, with the seconds spelt out
+
+@test "notify-info says how long it took and the threshold in seconds, spelt out, when it was too slow" {
+  NOTIFY_TOO_SLOW_THRESHOLD=0 run "${SCRIPTS_DIR}/notify-info" "test message"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"test message"* ]]
+  [[ "$output" == *"WARNING: notify-info took 0 seconds (threshold: 0 seconds)"* ]]
+}
+
+@test "notify-warning says the same of itself" {
+  NOTIFY_TOO_SLOW_THRESHOLD=0 run "${SCRIPTS_DIR}/notify-warning" "test message"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"WARNING: notify-warning took 0 seconds (threshold: 0 seconds)"* ]]
+}

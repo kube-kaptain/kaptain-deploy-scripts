@@ -279,7 +279,7 @@ INFO: Environment declared stable 10 seconds after main deploy began!" ]
   [ "$(<"${SENT}")" = "INFO: Starting stability check for 'run-omg' with timeout of 600 seconds
 INFO: Environment current state:
   api deployment desires 3, has 1 pod, of which 0 are ready
-INFO: Prior message repeated 4 times over 35s
+INFO: Prior message repeated 4 times over 35 seconds
 INFO: Environment declared stable 35 seconds after main deploy began!" ]
 }
 
@@ -711,7 +711,7 @@ INFO: Environment declared stable 15 seconds after main deploy began!" ]
 INFO: Environment current state:
   api deployment desires 3, has 2 pods, of which 2 are ready
   migrate job is still running
-INFO: Prior message repeated 4 times over 20s
+INFO: Prior message repeated 4 times over 20 seconds
 INFO: Stability check timed out.
 ERROR: Environment not stable after 20 seconds. Bailing...
   api deployment desires 3, has 2 pods, of which 2 are ready
@@ -743,7 +743,7 @@ ERROR: Environment not stable after 20 seconds. Bailing...
   [ "$(<"${SENT}")" = "INFO: Starting stability check for 'run-omg' with timeout of 600 seconds
 INFO: Environment current state:
   The state of the environment could not be read
-INFO: Prior message repeated 1 time over 20s
+INFO: Prior message repeated 1 time over 20 seconds
 INFO: Environment declared stable 20 seconds after main deploy began!" ]
   grep -qF "Could not read the state of run-omg: Error from server (Forbidden)" "${TEST_RUN_BASE}/work/container.log"
 }
@@ -757,7 +757,7 @@ INFO: Environment declared stable 20 seconds after main deploy began!" ]
   [ "$status" -eq 64 ]
   [ "$(sed -n 2,7p "${SENT}")" = "INFO: Environment current state:
   The state of the environment could not be read
-INFO: Prior message repeated 2 times over 10s
+INFO: Prior message repeated 2 times over 10 seconds
 INFO: Stability check timed out.
 ERROR: Environment not stable after 10 seconds. Bailing...
   The state of the environment could not be read: Error from server (Forbidden): deployments.apps is forbidden" ]

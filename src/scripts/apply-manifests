@@ -13,6 +13,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
 
 base="${RUN_BASE_PATH:-/kd}"
 deploy_dir="${base}/work/stages/deploy"
@@ -24,11 +26,7 @@ echo "${began}" > "${base}/work/main-deploy-began"
 
 if k apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" -R -f "${deploy_dir}/" > "${apply_log}" 2>&1; then
   took=$(( $(date -u '+%s') - began ))
-  seconds="seconds"
-  if [[ ${took} -eq 1 ]]; then
-    seconds="second"
-  fi
-  notify-info "Main deploy performed in ${took} ${seconds}."
+  notify-info "Main deploy performed in $(seconds_said "${took}")."
 else
   notify-error "Apply failed for ${ENVIRONMENT} - inspect ${apply_log}"
   exit "${EXIT_APPLY_REFUSED}"

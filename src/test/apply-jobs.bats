@@ -121,7 +121,7 @@ stage_job() {
   [ "$status" -eq 0 ]
   [ "$(grep -c -- "^get -f" "${K_LOG}")" -eq 4 ]
   [ "$(sed -n 1p "${SENT}")" = "INFO: Waiting for 1 prerequisite job(s): migrate" ]
-  [[ "$(sed -n 2p "${SENT}")" =~ ^INFO:\ Prior\ message\ repeated\ 2\ times\ over\ [0-9]+s$ ]]
+  [[ "$(sed -n 2p "${SENT}")" =~ ^INFO:\ Prior\ message\ repeated\ 2\ times\ over\ [0-9]+\ seconds?$ ]]
   [ "$(sed -n 3p "${SENT}")" = "INFO: The prerequisite jobs have finished: 1 waited for" ]
   [ "$(wc -l < "${SENT}")" -eq 3 ]
 }
@@ -171,8 +171,8 @@ INFO: The prerequisite jobs have finished: 2 waited for" ]
   job_ends "${PREREQUISITE}/prerequisite-job-first.yaml" Complete
   run apply-jobs prerequisite
   [ "$status" -eq 62 ]
-  [[ "$output" == *"INFO: Gave up waiting for the prerequisite jobs after 0s"* ]]
-  [[ "$output" == *"ERROR: The prerequisite jobs did not all finish within 0s, still running: second"* ]]
+  [[ "$output" == *"INFO: Gave up waiting for the prerequisite jobs after 0 seconds"* ]]
+  [[ "$output" == *"ERROR: The prerequisite jobs did not all finish within 0 seconds, still running: second"* ]]
 }
 
 @test "apply-jobs says a Job that is gone from the cluster cannot be told, and waits for it no longer" {
@@ -203,7 +203,7 @@ INFO: The prerequisite jobs have finished: 2 waited for" ]
   run apply-jobs prerequisite
   [ "$status" -eq 0 ]
   [ "$(tr '\n' ' ' < "${TEST_RUN_BASE}/work/sleeps.log")" = "5 5 5 5 5 5 5 5 5 5 5 5 10 10 10 10 10 10 20 20 20 40 40 40 40 " ]
-  grep -qxF "INFO: Prior message repeated 24 times over 340s" "${SENT}"
+  grep -qxF "INFO: Prior message repeated 24 times over 340 seconds" "${SENT}"
 }
 
 @test "apply-jobs takes its fastest pause, how long before it doubles and how many times from the environment" {
@@ -229,7 +229,7 @@ INFO: The prerequisite jobs have finished: 2 waited for" ]
   run apply-jobs prerequisite
   [ "$status" -eq 62 ]
   [ "$(tr '\n' ' ' < "${TEST_RUN_BASE}/work/sleeps.log")" = "5 5 2 " ]
-  [[ "$output" == *"did not all finish within 12s"* ]]
+  [[ "$output" == *"did not all finish within 12 seconds"* ]]
 }
 
 # Which Jobs are waited for

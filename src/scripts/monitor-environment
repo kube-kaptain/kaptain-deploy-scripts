@@ -78,6 +78,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=src/scripts/lib/poll.bash
@@ -489,7 +491,7 @@ judge() {
 }
 
 # shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment
-notify-info "Starting stability check for '${ENVIRONMENT}' with timeout of ${timeout} seconds"
+notify-info "Starting stability check for '${ENVIRONMENT}' with timeout of $(seconds_said "${timeout}")"
 
 started=$(date -u '+%s')
 deadline=$(( started + timeout ))
@@ -549,7 +551,7 @@ while true; do
 
   if [[ ${now} -ge ${deadline} ]]; then
     notify-once "${purpose}" "Stability check timed out."
-    message="Environment not stable after ${timeout} seconds. Bailing..."
+    message="Environment not stable after $(seconds_said "${timeout}"). Bailing..."
     for line in ${not_stable[@]+"${not_stable[@]}"}; do
       message+=$'\n'"  ${line}"
     done
@@ -568,8 +570,4 @@ done
 rm -f "${error_file}"
 
 took=$(( now - $(<"${main_deploy_began}") ))
-seconds="seconds"
-if [[ ${took} -eq 1 ]]; then
-  seconds="second"
-fi
-notify-once "${purpose}" "Environment declared stable ${took} ${seconds} after main deploy began!"
+notify-once "${purpose}" "Environment declared stable $(seconds_said "${took}") after main deploy began!"

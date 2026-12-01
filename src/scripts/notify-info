@@ -8,6 +8,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
 
 if [[ $# -eq 0 ]]; then
   echo "Usage: notify-info <message>" >&2
@@ -54,6 +56,6 @@ if [[ "${elapsed}" -ge "${threshold}" ]]; then
   # Fan out directly to notify-warning-* to avoid recursion through dispatcher
   for provider in "${script_dir}"/notify-warning-*; do
     [[ -x "${provider}" ]] || continue
-    "${provider}" "notify-info took ${elapsed}s (threshold: ${threshold}s)" || true
+    "${provider}" "notify-info took $(seconds_said "${elapsed}") (threshold: $(seconds_said "${threshold}"))" || true
   done
 fi

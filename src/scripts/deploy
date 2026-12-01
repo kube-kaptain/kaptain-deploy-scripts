@@ -8,6 +8,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
 
 # Phases, locks and signal handling.
 #
@@ -246,7 +248,7 @@ Check pod logs for more detail or exec in and inspect the audit directory."
     notify-info "Sleeping forever for inspection..."
     while true; do interruptible_sleep 3600; done
   else
-    notify-info "Sleeping ${POST_DEPLOY_SLEEP_FAILURE}s before exit, to allow for inspection..."
+    notify-info "Sleeping $(seconds_said "${POST_DEPLOY_SLEEP_FAILURE}") before exit, to allow for inspection..."
     interruptible_sleep "${POST_DEPLOY_SLEEP_FAILURE}"
     exit ${ERROR_EXIT_CODE}
   fi
@@ -261,7 +263,7 @@ wait_after_finishing() {
     notify-info "Deployment complete - sleeping forever to allow operator access..."
     while true; do interruptible_sleep 3600; done
   else
-    notify-info "Deployment complete - sleeping ${POST_DEPLOY_SLEEP_SUCCESS}s before exit..."
+    notify-info "Deployment complete - sleeping $(seconds_said "${POST_DEPLOY_SLEEP_SUCCESS}") before exit..."
     interruptible_sleep "${POST_DEPLOY_SLEEP_SUCCESS}"
   fi
 }
@@ -281,8 +283,6 @@ fails_with() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/lib"
 
-# shellcheck source=src/scripts/lib/timestamp.bash
-source "${LIB_DIR}/timestamp.bash"
 # shellcheck source=src/scripts/lib/token-format.bash
 source "${LIB_DIR}/token-format.bash"
 
@@ -430,9 +430,9 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
       # does the deploy. This one must not, and it must not exit either: the
       # container would restart in the same pod, still on the old config.
       change_phase "Waiting to be replaced"
-      notify-info "Waiting up to ${SELF_REPLACEMENT_WAIT} seconds to be replaced by an up-to-date pod from our reapplied manifests"
+      notify-info "Waiting up to $(seconds_said "${SELF_REPLACEMENT_WAIT}") to be replaced by an up-to-date pod from our reapplied manifests"
       interruptible_sleep "${SELF_REPLACEMENT_WAIT}"
-      notify-error "Reapplied our own manifests ${SELF_REPLACEMENT_WAIT}s ago and this pod has not been replaced - the new pod is probably failing to start"
+      notify-error "Reapplied our own manifests $(seconds_said "${SELF_REPLACEMENT_WAIT}") ago and this pod has not been replaced - the new pod is probably failing to start"
       replacement_never_came
       ;;
     handed-over)
@@ -519,7 +519,7 @@ run scan-images "after"
 run notify-images-changed
 
 elapsed=$(( $(date -u '+%s') - start_seconds ))
-notify-success "Deployment complete for ${ENVIRONMENT} version ${VERSION} in ${elapsed} seconds"
+notify-success "Deployment complete for ${ENVIRONMENT} version ${VERSION} in $(seconds_said "${elapsed}")"
 
 # The whole run is done: stable, cleaned up, postdeploy jobs finished. The end
 # is one write, the last phase with it, so the state never reads stable in a

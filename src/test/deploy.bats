@@ -257,7 +257,7 @@ line_of() {
   write_own_workload Deployment "${TEST_RUN_BASE}/previous-deployment.yaml" run-platform-own-aaaaa
   cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/previous-deployment.yaml"
   run deploy
-  [[ "$output" == *"Reapplied our own manifests 30s ago and this pod has not been replaced"* ]]
+  [[ "$output" == *"Reapplied our own manifests 30 seconds ago and this pod has not been replaced"* ]]
   [[ "$output" == *"Deployment error during 'Waiting to be replaced'"* ]]
   [[ "$output" == *"Exit code: 60"* ]]
   [[ "$output" == *"Sleeping forever for inspection"* ]]
@@ -996,7 +996,7 @@ MOCK
   run deploy
   [ "$status" -eq 0 ]
   grep -qxF "INFO: Version v1.0.0 already finished deploying at 2026-11-29T10:16:20Z - not deploying again" "${TEST_RUN_BASE}/work/notifications.log"
-  [[ "$output" == *"Deployment complete - sleeping 600s before exit..."* ]]
+  [[ "$output" == *"Deployment complete - sleeping 600 seconds before exit..."* ]]
   run grep -- "-R -f" "${K_LOG}"
   [ "$status" -eq 1 ]
   [ ! -e "${TEST_RUN_BASE}/work/deploy-state-calls.log" ]
@@ -1212,14 +1212,21 @@ MOCK
 @test "deploy in job mode sleeps POST_DEPLOY_SLEEP_SUCCESS before exit" {
   export DEPLOY_MODE="job"
   run deploy
-  [[ "$output" == *"sleeping 600s before exit"* ]]
+  [[ "$output" == *"sleeping 600 seconds before exit"* ]]
+}
+
+@test "deploy says second, not seconds, for a sleep of one" {
+  export DEPLOY_MODE="job"
+  export POST_DEPLOY_SLEEP_SUCCESS="1"
+  run deploy
+  [[ "$output" == *"Deployment complete - sleeping 1 second before exit..."* ]]
 }
 
 @test "deploy in job mode uses custom POST_DEPLOY_SLEEP_SUCCESS" {
   export DEPLOY_MODE="job"
   export POST_DEPLOY_SLEEP_SUCCESS="120"
   run deploy
-  [[ "$output" == *"sleeping 120s before exit"* ]]
+  [[ "$output" == *"sleeping 120 seconds before exit"* ]]
 }
 
 @test "deploy in deployment mode sleeps forever" {
@@ -1239,7 +1246,7 @@ MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
   [ "$status" -ne 0 ]
-  [[ "$output" == *"Sleeping 86400s before exit"* ]]
+  [[ "$output" == *"Sleeping 86400 seconds before exit"* ]]
 }
 
 @test "deploy in job mode on error uses custom POST_DEPLOY_SLEEP_FAILURE" {
@@ -1253,7 +1260,7 @@ MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
   [ "$status" -ne 0 ]
-  [[ "$output" == *"Sleeping 300s before exit"* ]]
+  [[ "$output" == *"Sleeping 300 seconds before exit"* ]]
 }
 
 @test "deploy in deployment mode on error sleeps forever" {

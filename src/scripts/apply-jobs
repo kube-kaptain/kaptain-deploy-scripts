@@ -52,6 +52,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
 
 if [[ $# -ne 1 ]] || [[ "$1" != "prerequisite" && "$1" != "postdeploy" ]]; then
   echo "Usage: apply-jobs <prerequisite|postdeploy>" >&2
@@ -211,8 +213,8 @@ To see why:
 
   now=$(date -u '+%s')
   if [[ ${now} -ge ${deadline} ]]; then
-    notify-once "${purpose}" "Gave up waiting for the ${stage} jobs after ${wait_timeout}s"
-    notify-error "The ${stage} jobs did not all finish within ${wait_timeout}s, still running: ${names}
+    notify-once "${purpose}" "Gave up waiting for the ${stage} jobs after $(seconds_said "${wait_timeout}")"
+    notify-error "The ${stage} jobs did not all finish within $(seconds_said "${wait_timeout}"), still running: ${names}
 A Job whose pod cannot be scheduled or cannot pull its image never fails by itself. To see what each is doing:
   kubectl -n ${ENVIRONMENT} describe job <name>"
     rm -f "${error_file}"

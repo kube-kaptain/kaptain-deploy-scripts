@@ -60,10 +60,10 @@ checksum_of() {
   [ "$status" -eq 0 ]
   [ "$output" = "INFO: Waiting for api
 ...
-INFO: Prior message repeated 3 times over 0s
+INFO: Prior message repeated 3 times over 0 seconds
 INFO: api is ready" ]
   [ "$(<"${SENT}")" = "INFO: Waiting for api
-INFO: Prior message repeated 3 times over 0s
+INFO: Prior message repeated 3 times over 0 seconds
 INFO: api is ready" ]
 }
 
@@ -86,7 +86,17 @@ INFO: api is ready" ]
   clock_reads 1050
   run notify-once deploy-check "api is ready"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"INFO: Prior message repeated 2 times over 50s"* ]]
+  [[ "$output" == *"INFO: Prior message repeated 2 times over 50 seconds"* ]]
+}
+
+@test "notify-once says second, not seconds, for a message repeated over one second" {
+  notify-once deploy-check "Waiting for api"
+  notify-once deploy-check "Waiting for api"
+  clock_reads 1001
+  run notify-once deploy-check "api is ready"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"INFO: Prior message repeated 1 time over 1 second"* ]]
+  [[ "$output" != *"over 1 seconds"* ]]
 }
 
 @test "notify-once says time, not times, for a message held back once" {
@@ -95,7 +105,7 @@ INFO: api is ready" ]
   clock_reads 1007
   run notify-once deploy-check "api is ready"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"INFO: Prior message repeated 1 time over 7s"* ]]
+  [[ "$output" == *"INFO: Prior message repeated 1 time over 7 seconds"* ]]
 }
 
 @test "notify-once sends a message again when it comes back after a different one" {
@@ -118,7 +128,7 @@ INFO: api is ready" ]
   clock_reads 2030
   run notify-once deploy-check "api is ready"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"INFO: Prior message repeated 1 time over 30s"* ]]
+  [[ "$output" == *"INFO: Prior message repeated 1 time over 30 seconds"* ]]
 }
 
 @test "notify-once treats messages that differ by anything at all as different" {
@@ -156,7 +166,7 @@ INFO: api is ready" ]
   clock_reads 1004
   run notify-once prerequisite-jobs "Done"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"INFO: Prior message repeated 1 time over 4s"* ]]
+  [[ "$output" == *"INFO: Prior message repeated 1 time over 4 seconds"* ]]
 }
 
 # What is left behind

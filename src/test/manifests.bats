@@ -104,14 +104,14 @@ write_staged_namespace() {
 
 @test "validate-manifests lists every Namespace an environment deploy holds" {
   write_staged_namespace app-one/namespace.yaml
-  write_staged_namespace app-two/nested/another.yaml
-  write_staged_namespace shared-namespace.yaml
+  write_staged_namespace app-two/nested/namespace-another.yaml
+  write_staged_namespace namespace-shared.yaml
   run validate-manifests
   [ "$status" -eq 52 ]
   [[ "$output" == *"Namespaces in a env deploy: 3"* ]]
   [[ "$output" == *"  - app-one/namespace.yaml"* ]]
-  [[ "$output" == *"  - app-two/nested/another.yaml"* ]]
-  [[ "$output" == *"  - shared-namespace.yaml"* ]]
+  [[ "$output" == *"  - app-two/nested/namespace-another.yaml"* ]]
+  [[ "$output" == *"  - namespace-shared.yaml"* ]]
 }
 
 @test "validate-manifests refuses an environment's Namespaces before asking the cluster anything" {
@@ -139,17 +139,17 @@ write_staged_namespace() {
 
 @test "validate-manifests fails an environment deploy that holds a CRD" {
   cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
-  write_staged_crd app-one/widget-crd.yaml
+  write_staged_crd app-one/customresourcedefinition-widget.yaml
   run validate-manifests
   [ "$status" -eq 52 ]
   [[ "$output" == *"CRDs in a env deploy: 1"* ]]
   [[ "$output" == *"CRDs belong to the cluster, not to an environment. Only the run-platform manages them. Move them out of test-env and into the run-platform:"* ]]
-  [[ "$output" == *"  - app-one/widget-crd.yaml"* ]]
+  [[ "$output" == *"  - app-one/customresourcedefinition-widget.yaml"* ]]
   [ ! -f "${TEST_RUN_BASE}/work/k-commands.log" ]
 }
 
 @test "validate-manifests reports an environment's CRDs and its Namespaces together" {
-  write_staged_crd app-one/widget-crd.yaml
+  write_staged_crd app-one/customresourcedefinition-widget.yaml
   write_staged_namespace app-one/namespace.yaml
   run validate-manifests
   [ "$status" -eq 52 ]
@@ -160,7 +160,7 @@ write_staged_namespace() {
 @test "validate-manifests lets a run-platform deploy hold CRDs" {
   export ENVIRONMENT_TYPE="meta-env"
   cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
-  write_staged_crd app-one/widget-crd.yaml
+  write_staged_crd app-one/customresourcedefinition-widget.yaml
   run validate-manifests
   [ "$status" -eq 0 ]
 }
@@ -238,7 +238,7 @@ YAML
 }
 
 @test "validate-manifests accepts a kind the set installs itself as a CRD" {
-  write_widget_crd "${TEST_RUN_BASE}/work/manifests/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/work/manifests/customresourcedefinition-widget.yaml"
   write_manifest "${TEST_RUN_BASE}/work/manifests/widget.yaml" example.com/v1 Widget
   write_manifest "${TEST_RUN_BASE}/work/manifests/widget-two.yaml" example.com/v2 Widget
   run validate-manifests
@@ -247,7 +247,7 @@ YAML
 }
 
 @test "validate-manifests does not ask about an apiVersion its own CRD defines" {
-  write_widget_crd "${TEST_RUN_BASE}/work/manifests/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/work/manifests/customresourcedefinition-widget.yaml"
   write_manifest "${TEST_RUN_BASE}/work/manifests/widget.yaml" example.com/v1 Widget
   run validate-manifests
   [ "$status" -eq 0 ]
@@ -257,9 +257,9 @@ YAML
 
 @test "validate-manifests asks the cluster once per distinct apiVersion" {
   cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
-  write_manifest "${TEST_RUN_BASE}/work/manifests/second-map.yaml" v1 ConfigMap
-  write_manifest "${TEST_RUN_BASE}/work/manifests/nested/third-map.yaml" v1 ConfigMap
-  write_manifest "${TEST_RUN_BASE}/work/manifests/second-deployment.yaml" apps/v1 Deployment
+  write_manifest "${TEST_RUN_BASE}/work/manifests/configmap-second.yaml" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/nested/configmap-third.yaml" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/deployment-second.yaml" apps/v1 Deployment
   run validate-manifests
   [ "$status" -eq 0 ]
   local calls
@@ -269,7 +269,7 @@ YAML
 
 @test "validate-manifests pre-checks a run-platform's child sets within the tree" {
   export ENVIRONMENT_TYPE="meta-env"
-  write_manifest "${TEST_RUN_BASE}/work/manifests/run-platform-own/own-thing.yaml" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/run-platform-own/configmap-own-thing.yaml" v1 ConfigMap
   write_manifest "${TEST_RUN_BASE}/work/manifests/run-env-a/widget.yaml" example.com/v1 Widget
   run validate-manifests
   [ "$status" -eq 50 ]
@@ -313,10 +313,10 @@ YAML
 }
 
 @test "validate-manifests rejects a disabled manifest left in the set" {
-  write_manifest "${TEST_RUN_BASE}/work/manifests/old.yaml.disabled" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/configmap-old.yaml.disabled" v1 ConfigMap
   run validate-manifests
   [ "$status" -eq 51 ]
-  [[ "$output" == *"manifests/old.yaml.disabled"* ]]
+  [[ "$output" == *"manifests/configmap-old.yaml.disabled"* ]]
 }
 
 @test "validate-manifests lists every rejected file at once" {
@@ -368,23 +368,23 @@ YAML
   {
     printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: only\n'
     printf -- '---\n'
-  } > "${TEST_RUN_BASE}/work/manifests/trailing-separator.yaml"
+  } > "${TEST_RUN_BASE}/work/manifests/configmap-trailing-separator.yaml"
   run validate-manifests
   [ "$status" -eq 51 ]
-  [[ "$output" == *"manifests/trailing-separator.yaml: 2 documents"* ]]
+  [[ "$output" == *"manifests/configmap-trailing-separator.yaml: 2 documents"* ]]
 }
 
 @test "validate-manifests allows a lone leading separator" {
   {
     printf -- '---\n'
     printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: only\n'
-  } > "${TEST_RUN_BASE}/work/manifests/leading-separator.yaml"
+  } > "${TEST_RUN_BASE}/work/manifests/configmap-leading-separator.yaml"
   run validate-manifests
   [ "$status" -eq 0 ]
 }
 
 @test "validate-manifests allows --- inside a block scalar" {
-  cat > "${TEST_RUN_BASE}/work/manifests/docs.yaml" << 'YAML'
+  cat > "${TEST_RUN_BASE}/work/manifests/configmap-docs.yaml" << 'YAML'
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -401,7 +401,7 @@ YAML
 
 @test "validate-manifests checks a run-platform's child sets for shape within the tree" {
   export ENVIRONMENT_TYPE="meta-env"
-  write_manifest "${TEST_RUN_BASE}/work/manifests/run-platform-own/own-thing.yaml" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/run-platform-own/configmap-own-thing.yaml" v1 ConfigMap
   write_manifest "${TEST_RUN_BASE}/work/manifests/run-env-a/child.yml" v1 ConfigMap
   run validate-manifests
   [ "$status" -eq 51 ]
@@ -418,7 +418,7 @@ write_set_manifest() {
   local dir="$1"
   local name="$2"
   mkdir -p "${dir}"
-  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n' "${name}" > "${dir}/${name}.yaml"
+  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n' "${name}" > "${dir}/configmap-${name}.yaml"
 }
 
 @test "validate-manifests validates a run-platform's own and child sets as part of the tree" {
@@ -429,9 +429,9 @@ write_set_manifest() {
   write_set_manifest "${TEST_RUN_BASE}/work/manifests/run-env-b" child-b
   run validate-manifests
   [ "$status" -eq 0 ]
-  grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/run-platform-own/own-thing.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
-  grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/run-env-a/child-a.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
-  grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/run-env-b/child-b.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
+  grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/run-platform-own/configmap-own-thing.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
+  grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/run-env-a/configmap-child-a.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
+  grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/run-env-b/configmap-child-b.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
 }
 
 @test "validate-manifests validates nested files within a child set" {
@@ -439,7 +439,7 @@ write_set_manifest() {
   write_set_manifest "${TEST_RUN_BASE}/work/manifests/run-env-a/nested/deeper" buried
   run validate-manifests
   [ "$status" -eq 0 ]
-  grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/run-env-a/nested/deeper/buried.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
+  grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/run-env-a/nested/deeper/configmap-buried.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
 }
 
 @test "validate-manifests does not read the split dirs on a run-platform deploy" {
@@ -481,9 +481,9 @@ write_set_manifest() {
   write_set_manifest "${TEST_RUN_BASE}/work/manifests/run-env-a" same-name
   run validate-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/work/audit/validation/manifests_same-name.txt" ]
-  [ -f "${TEST_RUN_BASE}/work/audit/validation/manifests_run-platform-own_same-name.txt" ]
-  [ -f "${TEST_RUN_BASE}/work/audit/validation/manifests_run-env-a_same-name.txt" ]
+  [ -f "${TEST_RUN_BASE}/work/audit/validation/manifests_configmap-same-name.txt" ]
+  [ -f "${TEST_RUN_BASE}/work/audit/validation/manifests_run-platform-own_configmap-same-name.txt" ]
+  [ -f "${TEST_RUN_BASE}/work/audit/validation/manifests_run-env-a_configmap-same-name.txt" ]
 }
 
 @test "validate-manifests names the child set when one of its manifests fails" {
@@ -493,7 +493,7 @@ write_set_manifest() {
 
   run validate-manifests
   [ "$status" -ne 0 ]
-  [[ "$output" == *"manifests/run-env-a/child-a.yaml"* ]]
+  [[ "$output" == *"manifests/run-env-a/configmap-child-a.yaml"* ]]
 }
 
 # apply-manifests tests

@@ -113,8 +113,8 @@ changed_child() {
   local child="$1"
   write_configmap "${SEED}/${child}/configmap.yaml" "${child}-bbbbb"
   write_deployment "${SEED}/${child}/deployment.yaml" "${child}" "${child}-bbbbb"
-  write_deployment "${LIVE}/${child}-deployment.yaml" "${child}" "${child}-aaaaa"
-  cluster_holds "${SEED}/${child}/deployment.yaml" "${LIVE}/${child}-deployment.yaml"
+  write_deployment "${LIVE}/deployment-${child}.yaml" "${child}" "${child}-aaaaa"
+  cluster_holds "${SEED}/${child}/deployment.yaml" "${LIVE}/deployment-${child}.yaml"
 }
 
 applies_of() {

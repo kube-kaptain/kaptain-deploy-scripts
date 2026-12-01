@@ -222,8 +222,8 @@ line_of() {
   run_platform_with_one_seed
   export DEPLOY_MODE="deployment"
   write_own_workload Deployment "${TEST_RUN_BASE}/manifests/run-platform-test/deployment.yaml" run-platform-own-bbbbb
-  write_own_workload Deployment "${TEST_RUN_BASE}/previous-deployment.yaml" run-platform-own-aaaaa
-  cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/previous-deployment.yaml"
+  write_own_workload Deployment "${TEST_RUN_BASE}/deployment-previous.yaml" run-platform-own-aaaaa
+  cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/deployment-previous.yaml"
   run deploy
   [[ "$output" == *"Waiting up to 600 seconds to be replaced by an up-to-date pod from our reapplied manifests"* ]]
   [[ "$output" != *"Deployment complete"* ]]
@@ -254,8 +254,8 @@ line_of() {
   export DEPLOY_MODE="deployment"
   export SELF_REPLACEMENT_WAIT="30"
   write_own_workload Deployment "${TEST_RUN_BASE}/manifests/run-platform-test/deployment.yaml" run-platform-own-bbbbb
-  write_own_workload Deployment "${TEST_RUN_BASE}/previous-deployment.yaml" run-platform-own-aaaaa
-  cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/previous-deployment.yaml"
+  write_own_workload Deployment "${TEST_RUN_BASE}/deployment-previous.yaml" run-platform-own-aaaaa
+  cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/deployment-previous.yaml"
   run deploy
   [[ "$output" == *"Reapplied our own manifests 30 seconds ago and this pod has not been replaced"* ]]
   [[ "$output" == *"Deployment error during 'Waiting to be replaced'"* ]]
@@ -269,8 +269,8 @@ line_of() {
   run_platform_with_one_seed
   export HOSTNAME="run-platform-test-29384756-abcde"
   write_own_workload CronJob "${TEST_RUN_BASE}/manifests/run-platform-test/cronjob.yaml" run-platform-own-bbbbb
-  write_own_workload CronJob "${TEST_RUN_BASE}/previous-cronjob.yaml" run-platform-own-aaaaa
-  cluster_holds "${SELF_SET}/cronjob.yaml" "${TEST_RUN_BASE}/previous-cronjob.yaml"
+  write_own_workload CronJob "${TEST_RUN_BASE}/cronjob-previous.yaml" run-platform-own-aaaaa
+  cluster_holds "${SELF_SET}/cronjob.yaml" "${TEST_RUN_BASE}/cronjob-previous.yaml"
   run deploy
   [ "$status" -eq 0 ]
   [[ "$output" != *"Deployment complete"* ]]
@@ -350,7 +350,7 @@ MOCK
   printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: app-one-space\n' \
     > "${TEST_RUN_BASE}/manifests/app-one/namespace.yaml"
   printf 'apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\n' \
-    > "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+    > "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -eq 0 ]
   local crd_wait namespace_dry_run
@@ -369,14 +369,14 @@ write_widget_crd() {
 
 @test "deploy on a run-platform dry-runs, applies and waits on its CRDs before it validates the tree" {
   run_platform_with_one_seed
-  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -eq 0 ]
   local crds="${TEST_RUN_BASE}/work/stages/crds"
-  [ -f "${crds}/app-one/widget-crd.yaml" ]
-  [ ! -e "${STAGED}/app-one/widget-crd.yaml" ]
+  [ -f "${crds}/app-one/customresourcedefinition-widget.yaml" ]
+  [ ! -e "${STAGED}/app-one/customresourcedefinition-widget.yaml" ]
   local crd_dry_run crd_apply crd_wait tree_dry_run own
-  crd_dry_run=$(line_of "--dry-run=server .* -f ${crds}/app-one/widget-crd.yaml")
+  crd_dry_run=$(line_of "--dry-run=server .* -f ${crds}/app-one/customresourcedefinition-widget.yaml")
   crd_apply=$(line_of "-R -f ${crds}")
   crd_wait=$(line_of "^get customresourcedefinition widgets.example.com ")
   tree_dry_run=$(line_of "--dry-run=server .* -f ${TEST_RUN_BASE}/work/manifests/")
@@ -389,16 +389,16 @@ write_widget_crd() {
 
 @test "deploy on a run-platform still validates its CRDs with the rest of the tree" {
   run_platform_with_one_seed
-  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -eq 0 ]
-  grep -q -- "--dry-run=server .* -f ${TEST_RUN_BASE}/work/manifests/app-one/widget-crd.yaml" "${K_LOG}"
+  grep -q -- "--dry-run=server .* -f ${TEST_RUN_BASE}/work/manifests/app-one/customresourcedefinition-widget.yaml" "${K_LOG}"
 }
 
 @test "deploy on a run-platform applies nothing and validates nothing else when a CRD is refused" {
   run_platform_with_one_seed
   install_mock_k_failing_dry_run
-  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -ne 0 ]
   [[ "$output" == *"CRDs refused by the cluster: 1/1, none applied"* ]]
@@ -409,11 +409,11 @@ write_widget_crd() {
 }
 
 @test "deploy fails an environment whose manifests hold a CRD, before asking the cluster anything" {
-  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -ne 0 ]
   [[ "$output" == *"CRDs in a env deploy: 1"* ]]
-  [[ "$output" == *"app-one/widget-crd.yaml"* ]]
+  [[ "$output" == *"app-one/customresourcedefinition-widget.yaml"* ]]
   [ ! -f "${TEST_RUN_BASE}/work/k-commands.log" ]
 }
 

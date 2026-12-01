@@ -54,7 +54,7 @@ write_namespace() {
 
 @test "apply-namespaces dry-runs every Namespace, then applies the stage" {
   write_namespace "${NAMESPACES}/run-env-a/namespace.yaml" run-env-a
-  write_namespace "${NAMESPACES}/shared-namespace.yaml" shared
+  write_namespace "${NAMESPACES}/namespace-shared.yaml" shared
   run apply-namespaces
   [ "$status" -eq 0 ]
   [ "$(grep -c -- "--dry-run=server" "${K_LOG}")" -eq 2 ]

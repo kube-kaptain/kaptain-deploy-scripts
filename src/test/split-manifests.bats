@@ -179,14 +179,14 @@ files_in() {
   write_child_manifest run-env-a
   mark_child run-env-a
   mkdir -p "${WORK}/${SELF_NAME}/nested" "${WORK}/app-one/nested/deeper" "${WORK}/run-env-a/nested"
-  printf 'kind: ConfigMap\n' > "${WORK}/${SELF_NAME}/nested/own.yaml"
-  printf 'kind: ConfigMap\n' > "${WORK}/app-one/nested/deeper/buried.yaml"
-  printf 'kind: ConfigMap\n' > "${WORK}/run-env-a/nested/child.yaml"
+  printf 'kind: ConfigMap\n' > "${WORK}/${SELF_NAME}/nested/configmap-own.yaml"
+  printf 'kind: ConfigMap\n' > "${WORK}/app-one/nested/deeper/configmap-buried.yaml"
+  printf 'kind: ConfigMap\n' > "${WORK}/run-env-a/nested/configmap-child.yaml"
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${SELF}/nested/own.yaml" ]
-  [ -f "${DEPLOY}/app-one/nested/deeper/buried.yaml" ]
-  [ -f "${SEED}/run-env-a/nested/child.yaml" ]
+  [ -f "${SELF}/nested/configmap-own.yaml" ]
+  [ -f "${DEPLOY}/app-one/nested/deeper/configmap-buried.yaml" ]
+  [ -f "${SEED}/run-env-a/nested/configmap-child.yaml" ]
 }
 
 @test "split-manifests copies file contents unchanged" {
@@ -225,7 +225,7 @@ files_in() {
   write_child_manifest app-one
   printf 'finder\n' > "${WORK}/.DS_Store"
   mkdir -p "${WORK}/.hidden"
-  printf 'kind: ConfigMap\n' > "${WORK}/.hidden/unvalidated.yaml"
+  printf 'kind: ConfigMap\n' > "${WORK}/.hidden/configmap-unvalidated.yaml"
   run split-manifests
   [ "$status" -eq 0 ]
   [ -f "${DEPLOY}/app-one/configmap.yaml" ]
@@ -289,30 +289,30 @@ ROLE_BINDINGS="work/child-role-binding"
   write_child_manifest run-env-a
   mark_child run-env-a
   write_namespace "${WORK}/run-env-a/namespace.yaml" run-env-a
-  write_namespace "${WORK}/shared-namespace.yaml" shared
+  write_namespace "${WORK}/namespace-shared.yaml" shared
   run split-manifests
   [ "$status" -eq 0 ]
   [ -f "${WORK}/run-env-a/namespace.yaml" ]
-  [ -f "${WORK}/shared-namespace.yaml" ]
+  [ -f "${WORK}/namespace-shared.yaml" ]
 }
 
 @test "split-manifests knows a Namespace by its kind, whatever the file is called and however deep it is" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest app-one
-  write_namespace "${WORK}/app-one/nested/somewhere-to-live.yaml" app-one-space
+  write_namespace "${WORK}/app-one/nested/kind-only-inside-somewhere-to-live.yaml" app-one-space
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/app-one/nested/somewhere-to-live.yaml" ]
-  [ ! -e "${DEPLOY}/app-one/nested/somewhere-to-live.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/app-one/nested/kind-only-inside-somewhere-to-live.yaml" ]
+  [ ! -e "${DEPLOY}/app-one/nested/kind-only-inside-somewhere-to-live.yaml" ]
 }
 
 @test "split-manifests puts a Namespace at the top of the tree in the namespaces stage" {
   write_child_manifest "${SELF_NAME}"
-  write_namespace "${WORK}/shared-namespace.yaml" shared
+  write_namespace "${WORK}/namespace-shared.yaml" shared
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/shared-namespace.yaml" ]
-  [ ! -e "${DEPLOY}/shared-namespace.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/namespace-shared.yaml" ]
+  [ ! -e "${DEPLOY}/namespace-shared.yaml" ]
 }
 
 @test "split-manifests puts an environment's Namespaces in the namespaces stage too" {
@@ -360,12 +360,12 @@ ROLE_BINDINGS="work/child-role-binding"
   mark_child run-env-a
   write_namespace "${WORK}/run-env-a/namespace.yaml" run-env-a
   write_namespace "${WORK}/run-env-b/namespace.yaml" run-env-b
-  write_namespace "${WORK}/run-env-b/nested/another.yaml" run-env-b-extra
+  write_namespace "${WORK}/run-env-b/nested/namespace-another.yaml" run-env-b-extra
   run split-manifests
   [ "$status" -eq 0 ]
   cmp "${WORK}/run-env-a/namespace.yaml" "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/run-env-a/namespace.yaml"
   cmp "${WORK}/run-env-b/namespace.yaml" "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/run-env-b/namespace.yaml"
-  cmp "${WORK}/run-env-b/nested/another.yaml" "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/run-env-b/nested/another.yaml"
+  cmp "${WORK}/run-env-b/nested/namespace-another.yaml" "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/run-env-b/nested/namespace-another.yaml"
   [ "$(files_in "${TEST_RUN_BASE}/${NAMESPACES_STAGE}" | wc -l)" -eq 3 ]
 }
 
@@ -383,42 +383,42 @@ CRDS_STAGE="work/stages/crds"
 @test "split-manifests puts a CRD in the crds stage, not in the deploy stage, and leaves it in the tree" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest app-one
-  write_crd "${WORK}/app-one/widget-crd.yaml" widgets.example.com
+  write_crd "${WORK}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
   run split-manifests
   [ "$status" -eq 0 ]
-  cmp "${WORK}/app-one/widget-crd.yaml" "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/widget-crd.yaml"
-  [ ! -e "${DEPLOY}/app-one/widget-crd.yaml" ]
+  cmp "${WORK}/app-one/customresourcedefinition-widget.yaml" "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/customresourcedefinition-widget.yaml"
+  [ ! -e "${DEPLOY}/app-one/customresourcedefinition-widget.yaml" ]
   [ -f "${DEPLOY}/app-one/configmap.yaml" ]
 }
 
 @test "split-manifests knows a CRD by its kind, whatever the file is called and however deep it is" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest app-one
-  write_crd "${WORK}/app-one/nested/definitions/things.yaml" things.example.com
+  write_crd "${WORK}/app-one/nested/definitions/kind-only-inside-things.yaml" things.example.com
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/nested/definitions/things.yaml" ]
-  [ ! -e "${DEPLOY}/app-one/nested/definitions/things.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/nested/definitions/kind-only-inside-things.yaml" ]
+  [ ! -e "${DEPLOY}/app-one/nested/definitions/kind-only-inside-things.yaml" ]
 }
 
 @test "split-manifests puts a CRD at the top of the tree in the crds stage" {
   write_child_manifest "${SELF_NAME}"
-  write_crd "${WORK}/widget-crd.yaml" widgets.example.com
+  write_crd "${WORK}/customresourcedefinition-widget.yaml" widgets.example.com
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/widget-crd.yaml" ]
-  [ ! -e "${DEPLOY}/widget-crd.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/customresourcedefinition-widget.yaml" ]
+  [ ! -e "${DEPLOY}/customresourcedefinition-widget.yaml" ]
 }
 
 @test "split-manifests puts an environment's CRDs in the crds stage too, for validation to refuse" {
   export ENVIRONMENT_TYPE="env"
   export ENVIRONMENT="run-env-a"
   write_child_manifest app-one
-  write_crd "${WORK}/app-one/widget-crd.yaml" widgets.example.com
+  write_crd "${WORK}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/widget-crd.yaml" ]
-  [ ! -e "${DEPLOY}/app-one/widget-crd.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/customresourcedefinition-widget.yaml" ]
+  [ ! -e "${DEPLOY}/app-one/customresourcedefinition-widget.yaml" ]
 }
 
 @test "split-manifests leaves no crds stage behind when there are no CRDs" {
@@ -460,11 +460,11 @@ CRDS_STAGE="work/stages/crds"
 @test "split-manifests knows that role binding by its namespace, whatever the file is called" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest run-env-a
-  write_role_binding "${WORK}/run-env-a/rbac/let-me-in.yaml" run-env-a
+  write_role_binding "${WORK}/run-env-a/rbac/kind-only-inside-let-me-in.yaml" run-env-a
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${ROLE_BINDINGS}/run-env-a/rbac/let-me-in.yaml" ]
-  [ ! -e "${WORK}/run-env-a/rbac/let-me-in.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${ROLE_BINDINGS}/run-env-a/rbac/kind-only-inside-let-me-in.yaml" ]
+  [ ! -e "${WORK}/run-env-a/rbac/kind-only-inside-let-me-in.yaml" ]
 }
 
 @test "split-manifests only takes that role binding out of a run-* folder, a child environment's" {
@@ -694,11 +694,11 @@ write_job() {
   write_child_manifest run-env-a
   mark_child run-env-a
   mkdir -p "${DEPLOY}/app-gone"
-  printf 'kind: ConfigMap\n' > "${DEPLOY}/app-gone/stale.yaml"
+  printf 'kind: ConfigMap\n' > "${DEPLOY}/app-gone/configmap-stale.yaml"
   run split-manifests
   [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
-  [ -f "${DEPLOY}/app-gone/stale.yaml" ]
+  [ -f "${DEPLOY}/app-gone/configmap-stale.yaml" ]
   [ ! -e "${DEPLOY}/app-one" ]
   [ -f "${WORK}/run-env-a/${MARKER_NAME}" ]
   [ ! -e "${SELF}" ]

@@ -186,6 +186,7 @@ handle_int() {
   if [[ -n "${CHILD_PID}" ]]; then
     kill -9 "${CHILD_PID}" 2>/dev/null || true
   fi
+  record_interrupted
   exit "${EXIT_INTERRUPTED}"
 }
 trap 'handle_int' INT

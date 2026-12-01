@@ -328,3 +328,60 @@ sigterm_then_release() {
   run grep -F "Deployment complete" "${TEST_RUN_BASE}/work/notifications.log"
   [ "$status" -eq 1 ]
 }
+
+# SIGINT, an operator stopping a deploy run by hand. A shell that is not
+# interactive starts a background command with SIGINT ignored, and a script
+# cannot trap a signal it was started ignoring, so these turn job control on
+# for the deploy to be started as one would be from a terminal.
+
+@test "deploy stops at once on a SIGINT, even inside a lock, and records that it was interrupted" {
+  install_holding_step apply-jobs
+
+  set -m
+  deploy &
+  local deploy_pid=$!
+  set +m
+  wait_until_started apply-jobs "${deploy_pid}"
+  kill -INT "${deploy_pid}" 2>/dev/null || true
+
+  # The step is never released: a SIGINT is not held by a lock
+  local exit_code=0
+  wait "${deploy_pid}" 2>/dev/null || exit_code=$?
+
+  [ "${exit_code}" -eq 130 ]
+  grep -qxF "WARNING: SIGINT received - operator interference during 'Running prerequisite jobs'" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$(tail -n 1 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "interrupted" ]
+  run grep -E "^(finished|failed)" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy does not record a SIGINT during the wait after a failure as an interruption: it had already failed" {
+  cat > "${TEST_MOCK_BIN}/prepare-manifests" << 'MOCK'
+#!/usr/bin/env bash
+exit 54
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/prepare-manifests"
+  unset -f interruptible_sleep
+  export POST_DEPLOY_SLEEP_FAILURE=30
+
+  set -m
+  deploy &
+  local deploy_pid=$!
+  set +m
+
+  local tries=0
+  until grep -q "Sleeping 30 seconds before exit" "${TEST_RUN_BASE}/work/notifications.log" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "${tries}" -lt 200 ]
+    sleep 0.1
+  done
+
+  kill -INT "${deploy_pid}" 2>/dev/null || true
+  local exit_code=0
+  wait "${deploy_pid}" 2>/dev/null || exit_code=$?
+
+  [ "${exit_code}" -eq 130 ]
+  grep -qxF "failed|Preparing manifests|54" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  run grep -x "interrupted" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  [ "$status" -eq 1 ]
+}

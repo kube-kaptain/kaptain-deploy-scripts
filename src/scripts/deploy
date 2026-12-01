@@ -403,12 +403,7 @@ fi
 
 # What the deploy starts from: the workloads declared, the restart count of
 # each of their pods, which declared Jobs the cluster does not have yet, and
-# the images in use (the "before" list the scan after the deploy is compared
-# with).
-# TODO also record resource types so we can show what changes somehowe
-# After validation, so the manifests it reads are known to be sound, and before
-# anything that runs is applied: only CRDs and Namespaces are in by now, and
-# they restart nothing. Nothing reads it yet.
+# the OCI images in use.
 change_phase "Recording the baseline"
 run record-baseline
 
@@ -501,6 +496,8 @@ run clean-up-preparation
 change_phase "Cleaning up namespaced resources"
 run clean-up-namespaced
 
+# TODO clean up stuff we don't have declared - leave the environment exactly as declared
+
 unlock
 
 # After everything else is in and stable: the postdeploy Jobs, waited for
@@ -509,8 +506,6 @@ unlock
 lock "Postdeploy jobs"
 change_phase "Running postdeploy jobs"
 run apply-jobs postdeploy
-# TODO apply in a more sophisticated way
-# TODO clean up stuff we don't have declared - leave the environment exactly as declared
 unlock
 
 change_phase "Reporting"

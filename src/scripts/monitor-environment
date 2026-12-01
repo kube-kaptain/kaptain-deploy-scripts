@@ -38,7 +38,7 @@
 # follows MAIN_DEPLOY_JOB_WAIT, which waits unless it is false, and one
 # annotated "true" is waited for whatever that says. Set false in an
 # environment, it silences the bad ones for a while and keeps waiting for a
-# good one, as PREREQUISITE_JOB_WAIT and POSTDEPLOY_JOB_WAIT do for theirs.
+# good one, as PREREQUISITE_JOB_WAIT and POST_DEPLOY_JOB_WAIT do for theirs.
 #
 # Two things cannot get better, and end the wait at once. Exit 63.
 #

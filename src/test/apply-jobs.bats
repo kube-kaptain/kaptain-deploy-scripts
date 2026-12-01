@@ -334,8 +334,8 @@ INFO: The postdeploy jobs have finished: 1 waited for" ]
   [ ! -e "${SENT}" ]
 }
 
-@test "apply-jobs waits for no postdeploy Job that does not say otherwise when POSTDEPLOY_JOB_WAIT is false, and still applies them" {
-  export POSTDEPLOY_JOB_WAIT=false
+@test "apply-jobs waits for no postdeploy Job that does not say otherwise when POST_DEPLOY_JOB_WAIT is false, and still applies them" {
+  export POST_DEPLOY_JOB_WAIT=false
   stage_job postdeploy postdeploy-job-announce.yaml announce
   stage_job postdeploy postdeploy-job-warm.yaml warm
   job_ends "${POSTDEPLOY}/postdeploy-job-announce.yaml" Failed
@@ -344,8 +344,8 @@ INFO: The postdeploy jobs have finished: 1 waited for" ]
   grep -qxF -- "apply --server-side --field-manager=kaptain/env/run-test-env -R -f ${POSTDEPLOY}" "${K_LOG}"
   run grep -- "^get " "${K_LOG}"
   [ "$status" -eq 1 ]
-  grep -qF "POSTDEPLOY_JOB_WAIT is false and Job announce is not annotated kaptain.org/postdeploy-job-wait: \"true\", not waiting for it" "${TEST_RUN_BASE}/work/container.log"
-  grep -qF "POSTDEPLOY_JOB_WAIT is false and Job warm is not annotated kaptain.org/postdeploy-job-wait: \"true\", not waiting for it" "${TEST_RUN_BASE}/work/container.log"
+  grep -qF "POST_DEPLOY_JOB_WAIT is false and Job announce is not annotated kaptain.org/postdeploy-job-wait: \"true\", not waiting for it" "${TEST_RUN_BASE}/work/container.log"
+  grep -qF "POST_DEPLOY_JOB_WAIT is false and Job warm is not annotated kaptain.org/postdeploy-job-wait: \"true\", not waiting for it" "${TEST_RUN_BASE}/work/container.log"
   [ ! -e "${SENT}" ]
 }
 
@@ -365,8 +365,8 @@ INFO: The prerequisite jobs have finished: 1 waited for" ]
   [ "$status" -eq 1 ]
 }
 
-@test "apply-jobs fails on a failed postdeploy Job annotated true even when POSTDEPLOY_JOB_WAIT is false" {
-  export POSTDEPLOY_JOB_WAIT=false
+@test "apply-jobs fails on a failed postdeploy Job annotated true even when POST_DEPLOY_JOB_WAIT is false" {
+  export POST_DEPLOY_JOB_WAIT=false
   stage_job postdeploy postdeploy-job-bad.yaml bad
   JOB_WAIT=true stage_job postdeploy postdeploy-job-good.yaml good
   job_ends "${POSTDEPLOY}/postdeploy-job-bad.yaml" Failed
@@ -391,7 +391,7 @@ INFO: The prerequisite jobs have finished: 1 waited for" ]
   run apply-jobs postdeploy
   [ "$status" -eq 61 ]
   unset PREREQUISITE_JOB_WAIT
-  export POSTDEPLOY_JOB_WAIT=false
+  export POST_DEPLOY_JOB_WAIT=false
   stage_job prerequisite prerequisite-job-migrate.yaml migrate
   job_ends "${PREREQUISITE}/prerequisite-job-migrate.yaml" Failed
   run apply-jobs prerequisite

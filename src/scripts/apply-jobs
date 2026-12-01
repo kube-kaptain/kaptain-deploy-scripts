@@ -21,14 +21,15 @@
 #     waited for and "true" is. A Job that is not waited for does not hold the
 #     deploy up, and its failing does not fail it.
 #   - A Job with no such annotation follows PREREQUISITE_JOB_WAIT or
-#     POSTDEPLOY_JOB_WAIT, which wait unless they are false. Set false in an
+#     POST_DEPLOY_JOB_WAIT, which wait unless they are false. Set false in an
 #     environment, that turns the waiting off for every Job of the stage that
 #     does not say "true" for itself: silence the bad ones for a while and
 #     keep waiting for a good one.
 #
-# The annotation and the variable are both named for the stage, as the files
-# are: prerequisite-job*.yaml, kaptain.org/prerequisite-job-wait,
-# PREREQUISITE_JOB_WAIT.
+# The annotation is named for the stage, as the files are:
+# prerequisite-job*.yaml, kaptain.org/prerequisite-job-wait. The variables are
+# PREREQUISITE_JOB_WAIT and POST_DEPLOY_JOB_WAIT, the second spelt as the
+# other post deploy settings an environment has.
 #
 # All the Jobs waited for are waited for together. Each round asks about every
 # one still running, then pauses. The pause starts at JOB_WAIT_POLL seconds and
@@ -79,10 +80,21 @@ wait_poll_double_after="${JOB_WAIT_POLL_DOUBLE_AFTER:-60}"
 wait_poll_doubles="${JOB_WAIT_POLL_DOUBLES:-3}"
 
 # The annotation that says whether a Job of this stage is waited for, and the
-# variable that says whether any Job of this stage is waited for at all
-wait_annotation="kaptain.org/${stage}-job-wait"
-wait_variable="${stage^^}_JOB_WAIT"
-wait_for_any="${!wait_variable:-true}"
+# variable that says whether any Job of this stage is waited for at all. Each
+# is written out in full for each stage, so that a search for either name
+# finds where it is read.
+case "${stage}" in
+  prerequisite)
+    wait_annotation="kaptain.org/prerequisite-job-wait"
+    wait_variable="PREREQUISITE_JOB_WAIT"
+    wait_for_any="${PREREQUISITE_JOB_WAIT:-true}"
+    ;;
+  postdeploy)
+    wait_annotation="kaptain.org/postdeploy-job-wait"
+    wait_variable="POST_DEPLOY_JOB_WAIT"
+    wait_for_any="${POST_DEPLOY_JOB_WAIT:-true}"
+    ;;
+esac
 
 # One line for each manifest in the stage:
 # <file>|<kind>|<name>|<suspended>|<wait annotation, empty if it has none>

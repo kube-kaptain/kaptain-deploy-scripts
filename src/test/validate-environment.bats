@@ -289,3 +289,23 @@ spec:
   [ "$status" -eq 0 ]
 }
 
+# DEPLOY_VERSION_FINISHED_REDEPLOY is not required, and only true or false when set
+
+@test "validate-environment passes with DEPLOY_VERSION_FINISHED_REDEPLOY true or false" {
+  local value
+  for value in true false; do
+    export DEPLOY_VERSION_FINISHED_REDEPLOY="${value}"
+    run validate-environment
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "validate-environment fails when DEPLOY_VERSION_FINISHED_REDEPLOY is set to anything else" {
+  local value
+  for value in maybe TRUE False yes 1; do
+    export DEPLOY_VERSION_FINISHED_REDEPLOY="${value}"
+    run validate-environment
+    [ "$status" -eq 44 ]
+    [[ "$output" == *"DEPLOY_VERSION_FINISHED_REDEPLOY must be true or false when it is set, got '${value}'"* ]]
+  done
+}

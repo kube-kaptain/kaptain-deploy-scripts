@@ -31,10 +31,22 @@ RUN_COMMAND=""
 # seconds since the epoch
 FAILED_PHASE=""
 FAILED_AT=""
+# Set once the deploy has finished its whole run
+DEPLOY_FINISHED=false
+# Set at the first write of the deploy state, which is made once the
+# environment's name is known good. Nothing is written before that.
+STATE_RECORDED=false
 
 # Job mode sleep durations (seconds) - configurable via environment
 POST_DEPLOY_SLEEP_SUCCESS="${POST_DEPLOY_SLEEP_SUCCESS:-600}"    # 10 minutes
 POST_DEPLOY_SLEEP_FAILURE="${POST_DEPLOY_SLEEP_FAILURE:-86400}"  # 24 hours
+
+# Whether a version that has already finished deploying is deployed again when
+# its deployer starts once more: a pod restarted or rescheduled, a Job run
+# again. true puts the environment back to what is declared, every time. false
+# says it is already done and goes straight to the wait a deploy ends on.
+# validate-environment refuses anything but true or false.
+DEPLOY_VERSION_FINISHED_REDEPLOY="${DEPLOY_VERSION_FINISHED_REDEPLOY:-true}"
 
 # How long a run-platform that has just reapplied its own manifests waits for
 # Kubernetes to replace it before reporting that the replacement never came
@@ -97,8 +109,30 @@ phase_named() {
   fi
 }
 
+# Write down in the cluster where the deploy is, in the ConfigMap
+# record-deploy-state keeps. It never fails the deploy: the script logs what
+# goes wrong itself, and anything else is let go here.
+record_state() {
+  if [[ "${STATE_RECORDED}" == "true" ]]; then
+    record-deploy-state "$@" || true
+  fi
+}
+
+# Record that this deploy is stopping on a SIGTERM, unless it has already
+# finished or failed: those are how it ended, and a signal during the wait
+# after either does not change that.
+record_interrupted() {
+  if [[ "${DEPLOY_FINISHED}" != "true" && -z "${FAILED_PHASE}" ]]; then
+    record_state interrupted
+  fi
+}
+
+# Each phase is written to the cluster as it begins, with the lock it is in,
+# so that a pod killed outright leaves how far it got. A lock is always taken
+# or released just before a phase begins, so the one write carries both.
 change_phase() {
   PHASE="$1"
+  record_state phase "${PHASE}" "${LOCK}"
 }
 
 # Take a lock, by name: from here to unlock a SIGTERM is held
@@ -119,6 +153,7 @@ unlock() {
   if [[ "${SHUTDOWN_REQUESTED}" == "true" ]]; then
     notify-info "Shutdown requested during ${SHUTDOWN_REQUESTED_DURING} but deferred - now finished and respecting SIGTERM"
     notify-info "Expect a new environment version to complete deployment"
+    record_interrupted
     exit 0
   fi
   LOCK=""
@@ -137,6 +172,7 @@ handle_term() {
     if [[ -n "${CHILD_PID}" ]]; then
       kill -9 "${CHILD_PID}" 2>/dev/null || true
     fi
+    record_interrupted
     exit "${ERROR_EXIT_CODE}"
   fi
 }
@@ -195,6 +231,7 @@ Check pod logs for more detail or exec in and inspect the audit directory."
   if [[ -z "${FAILED_PHASE}" ]]; then
     FAILED_PHASE="${PHASE}"
     FAILED_AT=$(date -u '+%s')
+    record_state failed "${FAILED_PHASE}" "${ERROR_EXIT_CODE}"
   fi
   PHASE="Post-failure wait"
 
@@ -215,6 +252,19 @@ Check pod logs for more detail or exec in and inspect the audit directory."
   fi
 }
 trap 'handle_err' ERR
+
+# How a deploy that is done ends: kept around for an operator to look at, for
+# good in deployment mode and for a while in job mode
+wait_after_finishing() {
+  # shellcheck disable=SC2154 # DEPLOY_MODE set by environment, validated by validate-environment
+  if [[ "${DEPLOY_MODE}" == "deployment" ]]; then
+    notify-info "Deployment complete - sleeping forever to allow operator access..."
+    while true; do interruptible_sleep 3600; done
+  else
+    notify-info "Deployment complete - sleeping ${POST_DEPLOY_SLEEP_SUCCESS}s before exit..."
+    interruptible_sleep "${POST_DEPLOY_SLEEP_SUCCESS}"
+  fi
+}
 
 # Fails the deploy through handle_err, so the failure is reported and the pod
 # kept for inspection like any other
@@ -256,6 +306,34 @@ Use an appropriate base image and build process!"
   exit "${EXIT_TOOLING_INVALID}"
 fi
 validate-environment
+
+# Path setup - RUN_BASE_PATH allows tests to override
+base="${RUN_BASE_PATH:-/kd}"
+work="${base}/work"
+decrypted="${work}/decrypted"
+audit="${work}/audit"
+
+# A version that has already finished deploying is not deployed again when it
+# has been told not to. Asked before this deploy records that it has started,
+# which would change the state the answer is read from. When it stands down it
+# writes nothing: what is recorded is already the truth.
+if [[ "${DEPLOY_VERSION_FINISHED_REDEPLOY}" == "false" ]]; then
+  deploy-version-finished
+  if [[ -f "${work}/deploy-state/already-finished" ]]; then
+    notify-info "Version ${VERSION} already finished deploying at $(<"${work}/deploy-state/already-finished") - not deploying again"
+    DEPLOY_FINISHED=true
+    PHASE="Complete"
+    wait_after_finishing
+    exit 0
+  fi
+fi
+
+# The environment's name is known good from here, so the deploy state can be
+# written under it: this deploy has started, and the rest of its own checks
+# are still to come
+STATE_RECORDED=true
+record_state started "${PHASE}"
+
 validate-container
 # The files naming the kinds clean up never looks at are read once the deploy
 # is live, so they are checked now
@@ -269,12 +347,6 @@ if ! validate_token_styles; then
   RUN_COMMAND="validate_token_styles"
   fails_with "${EXIT_INTERNAL}"
 fi
-
-# Path setup - RUN_BASE_PATH allows tests to override
-base="${RUN_BASE_PATH:-/kd}"
-work="${base}/work"
-decrypted="${work}/decrypted"
-audit="${work}/audit"
 
 log "Initialising structure..."
 mkdir -p "${work}/manifests"
@@ -449,14 +521,11 @@ run notify-images-changed
 elapsed=$(( $(date -u '+%s') - start_seconds ))
 notify-success "Deployment complete for ${ENVIRONMENT} version ${VERSION} in ${elapsed} seconds"
 
-change_phase "Complete"
+# The whole run is done: stable, cleaned up, postdeploy jobs finished. The end
+# is one write, the last phase with it, so the state never reads stable in a
+# phase that is not the end.
+DEPLOY_FINISHED=true
+PHASE="Complete"
+record_state finished "${PHASE}"
 
-# Sleep behavior depends on DEPLOY_MODE
-# shellcheck disable=SC2154 # DEPLOY_MODE set by environment, validated by validate-environment
-if [[ "${DEPLOY_MODE}" == "deployment" ]]; then
-  notify-info "Deployment complete - sleeping forever to allow operator access..."
-  while true; do interruptible_sleep 3600; done
-else
-  notify-info "Deployment complete - sleeping ${POST_DEPLOY_SLEEP_SUCCESS}s before exit..."
-  interruptible_sleep "${POST_DEPLOY_SLEEP_SUCCESS}"
-fi
+wait_after_finishing

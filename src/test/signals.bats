@@ -18,6 +18,7 @@ setup() {
   install_mock_notify_images_changed
   install_mock_monitor_environment
   install_mock_clean_up
+  install_mock_record_deploy_state
   copy_fixture_manifests
   copy_fixture_secrets
   # deploy runs the real validate-environment, which requires this ConfigMap
@@ -159,6 +160,10 @@ MOCK
   [ "${exit_code}" -eq 54 ]
   grep -qE "^INFO: SIGTERM received during 'Post-failure wait' \(failed ~[0-9]+ seconds? ago in 'Preparing manifests'\) - shutting down$" "${TEST_RUN_BASE}/work/notifications.log"
   grep -qF "error during 'Preparing manifests'" "${TEST_RUN_BASE}/work/notifications.log"
+  # It failed, and a SIGTERM during the wait afterwards does not change that
+  grep -qxF "failed|Preparing manifests|54" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  run grep -x "interrupted" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  [ "$status" -eq 1 ]
   run grep -F "SIGTERM received during 'Preparing manifests'" "${TEST_RUN_BASE}/work/notifications.log"
   [ "$status" -eq 1 ]
 }
@@ -234,6 +239,10 @@ sigterm_then_release() {
   [ "${exit_code}" -eq 0 ]
   grep -qxF "INFO: SIGTERM received during 'Running prerequisite jobs' in 'Deploy' lock - deferring until complete" "${TEST_RUN_BASE}/work/notifications.log"
   grep -qxF "INFO: Shutdown requested during 'Running prerequisite jobs' in 'Deploy' lock but deferred - now finished and respecting SIGTERM" "${TEST_RUN_BASE}/work/notifications.log"
+  # And it records that it was interrupted, not that it finished or failed
+  [ "$(tail -n 1 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "interrupted" ]
+  run grep -E "^(finished|failed)" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  [ "$status" -eq 1 ]
 }
 
 @test "deploy holds a SIGTERM to the end of the lock, not the end of the phase it came in" {
@@ -272,6 +281,7 @@ sigterm_then_release() {
 
   [ "${exit_code}" -eq 0 ]
   grep -qxF "INFO: SIGTERM received during 'Checking stability' - shutting down" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$(tail -n 1 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "interrupted" ]
   run grep -F "deferring" "${TEST_RUN_BASE}/work/notifications.log"
   [ "$status" -eq 1 ]
   run grep -- "^clean-up-" "${TEST_RUN_BASE}/work/k-commands.log"

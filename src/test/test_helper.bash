@@ -238,6 +238,40 @@ if [[ "$1" == "delete" ]]; then
   exit 0
 fi
 
+# What deploy-version-finished asks. get configmap <name> -o yaml: the document
+# a test put there with deploy_state_holds, or NotFound, unless a test said
+# gets fail.
+if [[ "$1" == "get" && "$2" == "configmap" && "$*" == *"-o yaml"* ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/get-fails" ]]; then
+    echo "Error from server (Forbidden): configmaps \"$3\" is forbidden" >&2
+    exit 1
+  fi
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents/$3" ]]; then
+    cat "${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents/$3"
+    exit 0
+  fi
+  echo "Error from server (NotFound): configmaps \"$3\" not found" >&2
+  exit 1
+fi
+
+# What record-deploy-state asks. patch configmap <name>: NotFound until the
+# ConfigMap is there, then it works, unless a test said patches fail. It is
+# there once its manifest, configmap-deploy-state.yaml, has been applied, or
+# when a test said it already was by putting configmaps/<name> in the cluster.
+if [[ "$1" == "patch" && "$2" == "configmap" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/patch-fails" ]]; then
+    echo "Error from server (Forbidden): configmaps \"$3\" is forbidden" >&2
+    exit 1
+  fi
+  if [[ ! -f "${RUN_BASE_PATH}/work/mock-k-cluster/configmaps/$3" ]] \
+    && ! ls "${RUN_BASE_PATH}/work/mock-k-cluster/"*_configmap-deploy-state.yaml > /dev/null 2>&1; then
+    echo "Error from server (NotFound): configmaps \"$3\" not found" >&2
+    exit 1
+  fi
+  echo "configmap/$3 patched"
+  exit 0
+fi
+
 # Return empty for jsonpath queries (oci-images)
 if [[ "$*" == *"-o jsonpath"* ]] || [[ "$*" == *"-o go-template"* ]]; then
   exit 0
@@ -768,6 +802,40 @@ MOCK
 install_mock_clean_up() {
   install_mock_clean_up_step clean-up-preparation
   install_mock_clean_up_step clean-up-namespaced
+}
+
+# Put a deploy state in the fake cluster for an environment, as its ConfigMap
+# would read: the state, the last version to finish, and when it did
+deploy_state_holds() {
+  local environment="$1"
+  local state="$2"
+  local finished_version="$3"
+  local finished_at="${4:-2026-11-29T10:16:20Z}"
+  local documents="${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents"
+  mkdir -p "${documents}"
+  cat > "${documents}/${environment}-deploy-state" << YAML
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${environment}-deploy-state
+data:
+  finished-at: "${finished_at}"
+  finished-version: "${finished_version}"
+  phase: "Complete"
+  state: "${state}"
+  version: "${finished_version}"
+YAML
+}
+
+# A record-deploy-state that writes down how it was called, one call to a line
+# in work/deploy-state-calls.log with a | between its arguments, and touches
+# nothing else
+install_mock_record_deploy_state() {
+  cat > "${TEST_MOCK_BIN}/record-deploy-state" << 'MOCK'
+#!/usr/bin/env bash
+(IFS='|'; echo "$*") >> "${RUN_BASE_PATH}/work/deploy-state-calls.log"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/record-deploy-state"
 }
 
 install_mock_notify_images_changed() {

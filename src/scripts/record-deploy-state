@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# Record in the cluster what this deploy is doing and how the last one ended:
+# one ConfigMap in the environment's own namespace, <environment>-deploy-state.
+# It is what someone looking from outside, or a run-platform waiting for a
+# child, has to go by. A deploy reads it back for one thing only, in
+# deploy-version-finished: whether this version has already finished.
+#
+#   record-deploy-state started <phase>
+#   record-deploy-state phase <phase> [lock]
+#   record-deploy-state failed <phase> <exit code>
+#   record-deploy-state interrupted
+#   record-deploy-state finished <phase>
+#
+# What is happening now:
+#
+#   version        the version being deployed
+#   state          deploying, stable, failed, or interrupted (stopped on a
+#                  SIGTERM, a newer deploy taking over)
+#   phase          the phase it is in, or was last seen in. A pod killed
+#                  outright cannot say it failed, so this is then the only
+#                  trace of how far it got.
+#   lock           the lock that phase is in, by name. Not there outside one.
+#                  Written with the phase, in the one write, so the two never
+#                  disagree.
+#   started        when this deploy began
+#   updated        when this was last written
+#   failed-phase   the phase that failed, after a failure
+#   exit-code      and what it exited with
+#
+# The last full run that finished, which is one that was stable, cleaned up
+# and had its postdeploy jobs done:
+#
+#   finished-version
+#   finished-at
+#
+# Those two are written by "finished" and by nothing else. "finished" is the
+# whole end in one write, the last phase included, so the state never reads
+# stable in a phase that is not the end.
+#
+# Every write is a merge patch, which changes only the keys it names, so a
+# deploy that fails cannot disturb the last finished run, and nothing has to
+# be read back first. Times are UTC.
+#
+# The ConfigMap is not declared in any manifest. The first write of all finds
+# none and makes it the way a deploy applies everything else: by server-side
+# apply under this environment's field manager, so that it is plain whose it
+# is. It is made with one label, kaptain.org/environment, because an apply that
+# sets nothing leaves no owner behind. Clean up leaves it alone by name.
+#
+# A deploy must not fail because it could not write this down. Anything that
+# goes wrong here is logged, and the exit is 0 all the same. Only being called
+# wrongly exits otherwise.
+set -euo pipefail
+
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
+usage() {
+  echo "Usage: record-deploy-state started <phase> | phase <phase> [lock] | failed <phase> <exit code> | interrupted | finished <phase>" >&2
+  exit "${EXIT_INTERNAL}"
+}
+
+[[ $# -ge 1 ]] || usage
+event="$1"
+
+base="${RUN_BASE_PATH:-/kd}"
+audit_dir="${base}/work/audit"
+audit_log="${audit_dir}/deploy-state.log"
+# shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment
+name="${ENVIRONMENT}-deploy-state"
+now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+
+# A value as a JSON string
+quoted() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '"%s"' "${value}"
+}
+
+# The keys this event writes, as the inside of a JSON object. null removes a key.
+case "${event}" in
+  started)
+    [[ $# -eq 2 ]] || usage
+    keys="\"version\":$(quoted "${VERSION:-}"),\"state\":\"deploying\",\"phase\":$(quoted "$2"),\"lock\":null,\"started\":\"${now}\",\"updated\":\"${now}\",\"failed-phase\":null,\"exit-code\":null"
+    ;;
+  phase)
+    [[ $# -eq 2 || $# -eq 3 ]] || usage
+    lock="null"
+    if [[ -n "${3:-}" ]]; then
+      lock=$(quoted "$3")
+    fi
+    keys="\"phase\":$(quoted "$2"),\"lock\":${lock},\"updated\":\"${now}\""
+    ;;
+  failed)
+    [[ $# -eq 3 ]] || usage
+    keys="\"version\":$(quoted "${VERSION:-}"),\"state\":\"failed\",\"lock\":null,\"failed-phase\":$(quoted "$2"),\"exit-code\":$(quoted "$3"),\"updated\":\"${now}\""
+    ;;
+  interrupted)
+    [[ $# -eq 1 ]] || usage
+    keys="\"state\":\"interrupted\",\"lock\":null,\"updated\":\"${now}\""
+    ;;
+  finished)
+    [[ $# -eq 2 ]] || usage
+    keys="\"state\":\"stable\",\"phase\":$(quoted "$2"),\"lock\":null,\"finished-version\":$(quoted "${VERSION:-}"),\"finished-at\":\"${now}\",\"updated\":\"${now}\""
+    ;;
+  *)
+    usage
+    ;;
+esac
+patch="{\"data\":{${keys}}}"
+
+mkdir -p "${audit_dir}"
+
+write() {
+  k patch configmap "${name}" --type merge -p "${patch}" >> "${audit_log}" 2>&1
+}
+
+# Make the ConfigMap, empty, as this environment's own
+create() {
+  local manifest="${base}/work/deploy-state/configmap-deploy-state.yaml"
+  mkdir -p "$(dirname "${manifest}")"
+  cat > "${manifest}" << YAML
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${name}
+  labels:
+    kaptain.org/environment: ${ENVIRONMENT}
+YAML
+  apply "${manifest}" >> "${audit_log}" 2>&1
+}
+
+# The first write of all finds no ConfigMap, and makes it
+if ! write; then
+  if tail -n 1 "${audit_log}" | grep -q "(NotFound)"; then
+    if ! create || ! write; then
+      log "Could not record the deploy state (${event}) in ConfigMap ${name}, carrying on - inspect ${audit_log}"
+    fi
+  else
+    log "Could not record the deploy state (${event}) in ConfigMap ${name}, carrying on - inspect ${audit_log}"
+  fi
+fi
+
+exit 0

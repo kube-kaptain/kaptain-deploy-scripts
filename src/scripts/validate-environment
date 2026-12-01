@@ -85,6 +85,13 @@ if [[ -z "${TOKEN_NAME_STYLE:-}" ]]; then
   failures=$((failures + 1))
 fi
 
+# Not required: deploy takes it as true when it is not set. When it is set it
+# decides whether a deploy happens at all, so only the two values will do.
+if [[ -n "${DEPLOY_VERSION_FINISHED_REDEPLOY:-}" && "${DEPLOY_VERSION_FINISHED_REDEPLOY}" != "true" && "${DEPLOY_VERSION_FINISHED_REDEPLOY}" != "false" ]]; then
+  notify-error "DEPLOY_VERSION_FINISHED_REDEPLOY must be true or false when it is set, got '${DEPLOY_VERSION_FINISHED_REDEPLOY}'"
+  failures=$((failures + 1))
+fi
+
 # Cannot deploy anything if there are no manifests
 manifests_dir="${RUN_BASE_PATH:-/kd}/manifests"
 if [[ ! -d "${manifests_dir}" ]]; then

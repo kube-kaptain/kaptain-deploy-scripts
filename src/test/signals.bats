@@ -19,6 +19,7 @@ setup() {
   install_mock_monitor_environment
   install_mock_clean_up
   install_mock_record_deploy_state
+  install_mock_claim_deploy
   copy_fixture_manifests
   copy_fixture_secrets
   # deploy runs the real validate-environment, which requires this ConfigMap
@@ -326,6 +327,25 @@ sigterm_then_release() {
   grep -qxF "INFO: SIGTERM received during 'Running postdeploy jobs' in 'Postdeploy jobs' lock - deferring until complete" "${TEST_RUN_BASE}/work/notifications.log"
   grep -qxF "INFO: Shutdown requested during 'Running postdeploy jobs' in 'Postdeploy jobs' lock but deferred - now finished and respecting SIGTERM" "${TEST_RUN_BASE}/work/notifications.log"
   run grep -F "Deployment complete" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy stops at once on a SIGTERM while it waits for another deploy, having claimed and recorded nothing" {
+  install_holding_step claim-deploy
+
+  deploy &
+  local deploy_pid=$!
+  wait_until_started claim-deploy "${deploy_pid}"
+  kill -TERM "${deploy_pid}" 2>/dev/null || true
+
+  # The step is never released: the wait holds no lock
+  local exit_code=0
+  wait "${deploy_pid}" 2>/dev/null || exit_code=$?
+
+  [ "${exit_code}" -eq 0 ]
+  grep -qxF "INFO: SIGTERM received during 'Waiting for another deploy' - shutting down" "${TEST_RUN_BASE}/work/notifications.log"
+  [ ! -e "${TEST_RUN_BASE}/work/deploy-state-calls.log" ]
+  run grep -- "-R -f" "${TEST_RUN_BASE}/work/k-commands.log"
   [ "$status" -eq 1 ]
 }
 

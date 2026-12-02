@@ -35,7 +35,7 @@ FAILED_PHASE=""
 FAILED_AT=""
 # Set once the deploy has finished its whole run
 DEPLOY_FINISHED=false
-# Set at the first write of the deploy state, which is made once the
+# Set once this deploy has claimed the deploy state, which it does once the
 # environment's name is known good. Nothing is written before that.
 STATE_RECORDED=false
 
@@ -43,12 +43,12 @@ STATE_RECORDED=false
 POST_DEPLOY_SLEEP_SUCCESS="${POST_DEPLOY_SLEEP_SUCCESS:-600}"    # 10 minutes
 POST_DEPLOY_SLEEP_FAILURE="${POST_DEPLOY_SLEEP_FAILURE:-86400}"  # 24 hours
 
-# Whether a version that has already finished deploying is deployed again when
-# its deployer starts once more: a pod restarted or rescheduled, a Job run
-# again. true puts the environment back to what is declared, every time. false
-# says it is already done and goes straight to the wait a deploy ends on.
-# validate-environment refuses anything but true or false.
-DEPLOY_VERSION_FINISHED_REDEPLOY="${DEPLOY_VERSION_FINISHED_REDEPLOY:-true}"
+# DEPLOY_VERSION_FINISHED_REDEPLOY says whether a version that has already
+# finished deploying is deployed again when its deployer starts once more: a
+# pod restarted or rescheduled, a Job run again. true, which it is unless set,
+# puts the environment back to what is declared, every time. false says it is
+# already done and goes straight to the wait a deploy ends on. claim-deploy
+# reads it, and validate-environment refuses anything but true or false.
 
 # How long a run-platform that has just reapplied its own manifests waits for
 # Kubernetes to replace it before reporting that the replacement never came
@@ -314,26 +314,28 @@ work="${base}/work"
 decrypted="${work}/decrypted"
 audit="${work}/audit"
 
+# The environment's name is known good from here, so this deploy claims it:
+# two deploys of one environment never run at once. claim-deploy waits for one
+# already in flight to end, then says in the deploy state that this one has
+# started, with the rest of its own checks still to come. Until it has, the
+# phase is the wait, which no lock holds: told to stop, it stops.
+PHASE="Waiting for another deploy"
+run claim-deploy "Pre-validation"
+PHASE="Pre-validation"
+
 # A version that has already finished deploying is not deployed again when it
-# has been told not to. Asked before this deploy records that it has started,
-# which would change the state the answer is read from. When it stands down it
-# writes nothing: what is recorded is already the truth.
-if [[ "${DEPLOY_VERSION_FINISHED_REDEPLOY}" == "false" ]]; then
-  deploy-version-finished
-  if [[ -f "${work}/deploy-state/already-finished" ]]; then
-    notify-info "Version ${VERSION} already finished deploying at $(<"${work}/deploy-state/already-finished") - not deploying again"
-    DEPLOY_FINISHED=true
-    PHASE="Complete"
-    wait_after_finishing
-    exit 0
-  fi
+# has been told not to be. claim-deploy finds that out in the same look, and
+# then claims nothing and writes nothing: what is recorded is already the
+# truth.
+if [[ -f "${work}/deploy-state/already-finished" ]]; then
+  notify-info "Version ${VERSION} already finished deploying at $(<"${work}/deploy-state/already-finished") - not deploying again"
+  DEPLOY_FINISHED=true
+  PHASE="Complete"
+  wait_after_finishing
+  exit 0
 fi
 
-# The environment's name is known good from here, so the deploy state can be
-# written under it: this deploy has started, and the rest of its own checks
-# are still to come
 STATE_RECORDED=true
-record_state started "${PHASE}"
 
 validate-container
 # The files naming the kinds clean up never looks at are read once the deploy
@@ -432,8 +434,12 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
       replacement_never_came
       ;;
     handed-over)
-      # Job mode: a new Job, started from the reapplied CronJob, does the deploy
+      # Job mode: a new Job, started from the reapplied CronJob, does the
+      # deploy. This one says it has stopped before it goes: the new Job claims
+      # the deploy before it does anything, and would otherwise wait for a pod
+      # that has already gone.
       change_phase "Handed over"
+      record_interrupted
       exit 0
       ;;
     *)

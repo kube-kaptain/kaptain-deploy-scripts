@@ -238,35 +238,68 @@ if [[ "$1" == "delete" ]]; then
   exit 0
 fi
 
-# What deploy-version-finished asks. get configmap <name> -o yaml: the document
-# a test put there with deploy_state_holds, or NotFound, unless a test said
-# gets fail.
-if [[ "$1" == "get" && "$2" == "configmap" && "$*" == *"-o yaml"* ]]; then
+# The deploy state ConfigMap, which claim-deploy reads and writes and
+# record-deploy-state writes. It is in the fake cluster when a test put a
+# document there with deploy_state_holds, when its manifest
+# configmap-deploy-state.yaml has been applied, or when a test said it already
+# was by putting configmaps/<name> in the cluster.
+deploy_state_documents="${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents"
+deploy_state_is_there() {
+  [[ -f "${deploy_state_documents}/$1" ]] \
+    || [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/configmaps/$1" ]] \
+    || ls "${RUN_BASE_PATH}/work/mock-k-cluster/"*_configmap-deploy-state.yaml > /dev/null 2>&1
+}
+
+# get configmap <name> -o json: the document a test put there, an empty one
+# when it is there with nothing said of what it holds, or NotFound. Forbidden
+# when a test said gets fail. A test can have the document change after it has
+# been read a number of times, with deploy_state_then.
+if [[ "$1" == "get" && "$2" == "configmap" && "$*" == *"-o json"* ]]; then
   if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/get-fails" ]]; then
     echo "Error from server (Forbidden): configmaps \"$3\" is forbidden" >&2
     exit 1
   fi
-  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents/$3" ]]; then
-    cat "${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents/$3"
+  if [[ -f "${deploy_state_documents}/$3.reads-left" ]]; then
+    reads_left=$(<"${deploy_state_documents}/$3.reads-left")
+    if [[ "${reads_left}" -gt 0 ]]; then
+      echo "$((reads_left - 1))" > "${deploy_state_documents}/$3.reads-left"
+    else
+      mv "${deploy_state_documents}/$3.then" "${deploy_state_documents}/$3"
+      rm "${deploy_state_documents}/$3.reads-left"
+    fi
+  fi
+  if [[ -f "${deploy_state_documents}/$3" ]]; then
+    cat "${deploy_state_documents}/$3"
+    exit 0
+  fi
+  if deploy_state_is_there "$3"; then
+    echo "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"$3\",\"resourceVersion\":\"1\"}}"
     exit 0
   fi
   echo "Error from server (NotFound): configmaps \"$3\" not found" >&2
   exit 1
 fi
 
-# What record-deploy-state asks. patch configmap <name>: NotFound until the
-# ConfigMap is there, then it works, unless a test said patches fail. It is
-# there once its manifest, configmap-deploy-state.yaml, has been applied, or
-# when a test said it already was by putting configmaps/<name> in the cluster.
+# patch configmap <name>: NotFound until the ConfigMap is there, then it works.
+# Forbidden when a test said patches fail. A patch that carries a
+# resourceVersion is refused as a real API server refuses a stale one, for as
+# many times as a test said with deploy_state_claim_is_refused.
 if [[ "$1" == "patch" && "$2" == "configmap" ]]; then
   if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/patch-fails" ]]; then
     echo "Error from server (Forbidden): configmaps \"$3\" is forbidden" >&2
     exit 1
   fi
-  if [[ ! -f "${RUN_BASE_PATH}/work/mock-k-cluster/configmaps/$3" ]] \
-    && ! ls "${RUN_BASE_PATH}/work/mock-k-cluster/"*_configmap-deploy-state.yaml > /dev/null 2>&1; then
+  if ! deploy_state_is_there "$3"; then
     echo "Error from server (NotFound): configmaps \"$3\" not found" >&2
     exit 1
+  fi
+  if [[ "$*" == *'"resourceVersion"'* && -f "${RUN_BASE_PATH}/work/mock-k-cluster/patch-conflicts" ]]; then
+    conflicts_left=$(<"${RUN_BASE_PATH}/work/mock-k-cluster/patch-conflicts")
+    if [[ "${conflicts_left}" -gt 0 ]]; then
+      echo "$((conflicts_left - 1))" > "${RUN_BASE_PATH}/work/mock-k-cluster/patch-conflicts"
+      echo "Error from server (Conflict): Operation cannot be fulfilled on configmaps \"$3\": the object has been modified; please apply your changes to the latest version and try again" >&2
+      exit 1
+    fi
   fi
   echo "configmap/$3 patched"
   exit 0
@@ -804,27 +837,78 @@ install_mock_clean_up() {
   install_mock_clean_up_step clean-up-namespaced
 }
 
-# Put a deploy state in the fake cluster for an environment, as its ConfigMap
-# would read: the state, the last version to finish, and when it did
-deploy_state_holds() {
+# A deploy state as its ConfigMap reads, as JSON on stdout. Its resourceVersion
+# is always 7.
+#
+#   deploy_state_document <environment> <state> <version> [holder] [finished version] [finished at]
+#
+# The version is the one being or last deployed. A state of deploying wants a
+# holder. The last version to finish is the version itself unless said, and
+# "none" for an environment where nothing has finished yet.
+deploy_state_document() {
   local environment="$1"
   local state="$2"
-  local finished_version="$3"
-  local finished_at="${4:-2026-11-29T10:16:20Z}"
+  local version="$3"
+  local holder="${4:-}"
+  local finished_version="${5:-${version}}"
+  local finished_at="${6:-2026-11-29T10:16:20Z}"
+  local finished=""
+  if [[ "${finished_version}" != "none" ]]; then
+    finished="\"finished-at\":\"${finished_at}\",\"finished-version\":\"${finished_version}\","
+  fi
+  local held=""
+  if [[ -n "${holder}" ]]; then
+    held="\"holder\":\"${holder}\","
+  fi
+  printf '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"%s-deploy-state","resourceVersion":"7"},"data":{%s%s"phase":"Main deploy","state":"%s","version":"%s"}}\n' \
+    "${environment}" "${finished}" "${held}" "${state}" "${version}"
+}
+
+# Put a deploy state in the fake cluster for an environment. Arguments as
+# deploy_state_document.
+deploy_state_holds() {
   local documents="${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents"
   mkdir -p "${documents}"
-  cat > "${documents}/${environment}-deploy-state" << YAML
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ${environment}-deploy-state
-data:
-  finished-at: "${finished_at}"
-  finished-version: "${finished_version}"
-  phase: "Complete"
-  state: "${state}"
-  version: "${finished_version}"
-YAML
+  deploy_state_document "$@" > "${documents}/$1-deploy-state"
+}
+
+# Have the deploy state in the fake cluster change once it has been read a
+# number of times as it is: what another deploy ending looks like to one that
+# is waiting for it.
+#
+#   deploy_state_then <reads before it changes> <environment> <state> <version> [...]
+deploy_state_then() {
+  local reads="$1"
+  shift
+  local documents="${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents"
+  mkdir -p "${documents}"
+  deploy_state_document "$@" > "${documents}/$1-deploy-state.then"
+  echo "${reads}" > "${documents}/$1-deploy-state.reads-left"
+}
+
+# Have the next claims of the deploy state refused, as a write that lost to
+# another is: so many of them, then they go through
+deploy_state_claim_is_refused() {
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  echo "$1" > "${RUN_BASE_PATH}/work/mock-k-cluster/patch-conflicts"
+}
+
+# A claim-deploy that claims at once and writes down that it did, as a line
+# "claimed|<phase>" in work/deploy-state-calls.log beside what
+# record-deploy-state was called with. Given a time, it says this version has
+# already finished then, and claims nothing.
+install_mock_claim_deploy() {
+  local finished_at="${1:-}"
+  cat > "${TEST_MOCK_BIN}/claim-deploy" << MOCK
+#!/usr/bin/env bash
+if [[ -n "${finished_at}" ]]; then
+  mkdir -p "\${RUN_BASE_PATH}/work/deploy-state"
+  echo "${finished_at}" > "\${RUN_BASE_PATH}/work/deploy-state/already-finished"
+  exit 0
+fi
+echo "claimed|\$1" >> "\${RUN_BASE_PATH}/work/deploy-state-calls.log"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/claim-deploy"
 }
 
 # A record-deploy-state that writes down how it was called, one call to a line

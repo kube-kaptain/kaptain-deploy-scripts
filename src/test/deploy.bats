@@ -15,6 +15,7 @@ setup() {
   install_mock_monitor_environment
   install_mock_clean_up
   install_mock_record_deploy_state
+  install_mock_claim_deploy
   copy_fixture_manifests
   copy_fixture_templates
   copy_fixture_secrets
@@ -278,6 +279,20 @@ line_of() {
   run grep -- "-R -f ${STAGED}/" "${K_LOG}"
   [ "$status" -eq 1 ]
   run grep -- "-R -f ${SEED_SET}" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy that hands over lets go of the deploy as it goes, so the new Job does not wait for a pod that has gone" {
+  run_platform_with_one_seed
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  write_own_workload CronJob "${TEST_RUN_BASE}/manifests/run-platform-test/cronjob.yaml" run-platform-own-bbbbb
+  write_own_workload CronJob "${TEST_RUN_BASE}/cronjob-previous.yaml" run-platform-own-aaaaa
+  cluster_holds "${SELF_SET}/cronjob.yaml" "${TEST_RUN_BASE}/cronjob-previous.yaml"
+  run deploy
+  [ "$status" -eq 0 ]
+  [ "$(tail -n 2 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "phase|Handed over|
+interrupted" ]
+  run grep -E "^(finished|failed)" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
   [ "$status" -eq 1 ]
 }
 
@@ -886,10 +901,10 @@ MOCK
 
 # The state it records in the cluster
 
-@test "deploy records that it started, each phase as it begins with the lock it is in, and the end, in that order" {
+@test "deploy claims the deploy first, then records each phase as it begins with the lock it is in, and the end, in that order" {
   run deploy
   [ "$status" -eq 0 ]
-  [ "$(<"${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "started|Pre-validation
+  [ "$(<"${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "claimed|Pre-validation
 phase|Preparing manifests|
 phase|Processing secrets|
 phase|Splitting manifests|
@@ -942,7 +957,7 @@ finished|Complete" ]
   echo "Secret||ours" > "${CLEAN_UP_EXCLUDED_KINDS_DIR}/default.txt"
   run deploy
   [ "$status" -eq 53 ]
-  [ "$(<"${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "started|Pre-validation
+  [ "$(<"${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "claimed|Pre-validation
 failed|Pre-validation|53" ]
 }
 
@@ -957,16 +972,16 @@ MOCK
   [ ! -e "${TEST_RUN_BASE}/work/deploy-state-calls.log" ]
 }
 
-@test "deploy writes its state to the cluster with the real script: the ConfigMap made once, and the version it finished" {
+@test "deploy writes its state to the cluster with the real scripts: the ConfigMap made once, and the version it finished" {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
-  rm "${TEST_MOCK_BIN}/record-deploy-state"
+  rm "${TEST_MOCK_BIN}/record-deploy-state" "${TEST_MOCK_BIN}/claim-deploy"
   run deploy
   [ "$status" -eq 0 ]
   [ "$(grep -c -- "^apply --server-side --field-manager=kaptain/env/run-test-env -R -f ${TEST_RUN_BASE}/work/deploy-state/configmap-deploy-state.yaml$" "${K_LOG}")" -eq 1 ]
   grep -qF '"state":"deploying","phase":"Pre-validation"' "${K_LOG}"
   grep -qF '"phase":"Main deploy","lock":"Deploy"' "${K_LOG}"
   grep -qF '"phase":"Checking stability","lock":null' "${K_LOG}"
-  grep -qF '"state":"stable","phase":"Complete","lock":null,"finished-version":"v1.0.0"' "${K_LOG}"
+  grep -qF '"state":"stable","phase":"Complete","lock":null,"holder":null,"finished-version":"v1.0.0"' "${K_LOG}"
   # Written before anything is applied, and that it finished after everything is
   local started applied finished
   started=$(line_of '"state":"deploying"')
@@ -976,48 +991,52 @@ MOCK
   [ "${applied}" -lt "${finished}" ]
 }
 
-# A version that has already finished deploying
+# Claiming the deploy, and a version that has already finished deploying
 
-@test "deploy deploys a version that has already finished again, when it has not been told otherwise, without asking whether it has" {
+@test "deploy stands down when claim-deploy says this version has already finished: it says so, applies nothing, records nothing, and ends as a deploy does" {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
-  deploy_state_holds run-test-env stable v1.0.0
-  run deploy
-  [ "$status" -eq 0 ]
-  grep -q -- "-R -f ${TEST_RUN_BASE}/work/stages/deploy" "${K_LOG}"
-  grep -q "^SUCCESS: Deployment complete for run-test-env version v1.0.0" "${TEST_RUN_BASE}/work/notifications.log"
-  run grep -- "^get configmap run-test-env-deploy-state" "${K_LOG}"
-  [ "$status" -eq 1 ]
-}
-
-@test "deploy told not to redeploy says a version that has already finished is done, applies nothing, records nothing, and ends as a deploy does" {
-  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
-  export DEPLOY_VERSION_FINISHED_REDEPLOY="false"
-  deploy_state_holds run-test-env stable v1.0.0 2026-11-29T10:16:20Z
+  install_mock_claim_deploy 2026-11-29T10:16:20Z
   run deploy
   [ "$status" -eq 0 ]
   grep -qxF "INFO: Version v1.0.0 already finished deploying at 2026-11-29T10:16:20Z - not deploying again" "${TEST_RUN_BASE}/work/notifications.log"
   [[ "$output" == *"Deployment complete - sleeping 600 seconds before exit..."* ]]
   run grep -- "-R -f" "${K_LOG}"
-  [ "$status" -eq 1 ]
+  [ "$status" -ne 0 ]
   [ ! -e "${TEST_RUN_BASE}/work/deploy-state-calls.log" ]
   run grep "^SUCCESS:" "${TEST_RUN_BASE}/work/notifications.log"
   [ "$status" -eq 1 ]
 }
 
-@test "deploy told not to redeploy still deploys a version that has not finished, and records it from the start" {
+@test "deploy with the real claim deploys a version that has already finished again, when it has not been told otherwise" {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
-  export DEPLOY_VERSION_FINISHED_REDEPLOY="false"
+  rm "${TEST_MOCK_BIN}/claim-deploy"
+  deploy_state_holds run-test-env stable v1.0.0
   run deploy
   [ "$status" -eq 0 ]
   grep -q -- "-R -f ${TEST_RUN_BASE}/work/stages/deploy" "${K_LOG}"
-  [ "$(head -n 1 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "started|Pre-validation" ]
-  [ "$(tail -n 1 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "finished|Complete" ]
-  # It asked before it said it had started
-  [ "$(line_of "^get configmap run-test-env-deploy-state -o yaml$")" -lt "$(line_of "-R -f ${TEST_RUN_BASE}/work/stages/deploy")" ]
+  grep -q "^SUCCESS: Deployment complete for run-test-env version v1.0.0" "${TEST_RUN_BASE}/work/notifications.log"
+  # It claimed, on the version of the deploy state it read, before it applied
+  local claimed applied
+  claimed=$(line_of '"metadata":{"resourceVersion":"7"},"data":{"version":"v1.0.0","state":"deploying","phase":"Pre-validation"')
+  applied=$(line_of "-R -f ${TEST_RUN_BASE}/work/stages/deploy")
+  [ "${claimed}" -lt "${applied}" ]
 }
 
-@test "deploy told not to redeploy still deploys when the last version to finish is another, or this one's last run did not end stable" {
+@test "deploy with the real claim, told not to redeploy, stands down on a version the deploy state says has finished" {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  rm "${TEST_MOCK_BIN}/claim-deploy"
+  export DEPLOY_VERSION_FINISHED_REDEPLOY="false"
+  deploy_state_holds run-test-env stable v1.0.0 "" v1.0.0 2026-11-29T10:16:20Z
+  run deploy
+  [ "$status" -eq 0 ]
+  grep -qxF "INFO: Version v1.0.0 already finished deploying at 2026-11-29T10:16:20Z - not deploying again" "${TEST_RUN_BASE}/work/notifications.log"
+  run grep -E -- "-R -f|^patch " "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy with the real claim, told not to redeploy, still deploys when the last version to finish is another, or this one's last run did not end stable" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  rm "${TEST_MOCK_BIN}/claim-deploy"
   export DEPLOY_VERSION_FINISHED_REDEPLOY="false"
   local recorded
   for recorded in "stable v0.9.0" "failed v1.0.0" "interrupted v1.0.0"; do
@@ -1034,13 +1053,12 @@ MOCK
   done
 }
 
-@test "deploy refuses a value for redeploying that is neither true nor false, before it does anything" {
+@test "deploy refuses a value for redeploying that is neither true nor false, before it claims or does anything" {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
   export DEPLOY_VERSION_FINISHED_REDEPLOY="maybe"
   run deploy
   [ "$status" -eq 44 ]
   [[ "$output" == *"DEPLOY_VERSION_FINISHED_REDEPLOY must be true or false when it is set, got 'maybe'"* ]]
-  # Nothing asked of the deploy state, nothing applied, nothing recorded
   run grep -E -- "^get configmap|-R -f" "${K_LOG}"
   [ "$status" -ne 0 ]
   [ ! -e "${TEST_RUN_BASE}/work/deploy-state-calls.log" ]

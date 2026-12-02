@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# Claim the deploy of this environment, so that two deploys of it never run at
+# once. The first thing a deploy does once the environment's name is known
+# good, and the one place it says that it has started.
+#
+#   claim-deploy <phase>
+#
+# It goes by the deploy state, the ConfigMap <environment>-deploy-state, and
+# one look at it decides which of three things happens:
+#
+#   Another deploy is in flight   The state is deploying, under another pod.
+#                                 This one waits, looks again, and goes on
+#                                 waiting until the other has ended.
+#   This version is done already  The state is stable and the last version to
+#                                 finish is this one, and
+#                                 DEPLOY_VERSION_FINISHED_REDEPLOY is false.
+#                                 Nothing is written: the answer is left in
+#                                 work/deploy-state/already-finished, holding
+#                                 when it finished, for deploy to stand down on.
+#   Otherwise                     This deploy takes it: the state becomes
+#                                 deploying, in the phase given, with this pod
+#                                 as its holder.
+#
+# Taking it is one write that only one deploy can win. The patch carries the
+# resourceVersion the deploy state had when it was read, and the API server
+# refuses it if anything has been written since. Two deploys that start
+# together both read it free, and the server lets one through. The other is
+# refused, looks again, finds the first in flight and waits.
+#
+# A container restarted in the same pod finds itself as the holder and takes
+# its own claim straight back.
+#
+# A deploy that ends says how it ended, whichever way it ends, so the wait
+# ends by itself. The one that cannot is a pod killed outright, which leaves
+# the state deploying for good. So the wait has a limit, DEPLOY_CLAIM_WAIT
+# seconds, a day unless set otherwise: as long as a pod is given to finish
+# when it is told to stop. After that this deploy takes over. Someone in more
+# of a hurry can end the wait by hand, and the message that says it is waiting
+# says how.
+#
+# The pause between looks starts at DEPLOY_CLAIM_POLL seconds and doubles
+# every DEPLOY_CLAIM_POLL_DOUBLE_AFTER seconds, DEPLOY_CLAIM_POLL_DOUBLES
+# times: 5, 10, 20, then 40 from there on.
+#
+# A deploy must not fail because of its own record keeping. If the deploy
+# state cannot be read or written, that is logged, nothing is waited for, and
+# the deploy carries on as it would have without any of this. Only being
+# called wrongly exits otherwise.
+set -euo pipefail
+
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+# shellcheck source=src/scripts/lib/poll.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/poll.bash"
+# shellcheck source=src/scripts/lib/deploy-state.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/deploy-state.bash"
+
+if [[ $# -ne 1 ]]; then
+  echo "Usage: claim-deploy <phase>" >&2
+  exit "${EXIT_INTERNAL}"
+fi
+phase="$1"
+
+base="${RUN_BASE_PATH:-/kd}"
+audit_dir="${base}/work/audit"
+audit_log="${audit_dir}/deploy-state.log"
+read_errors="${audit_dir}/deploy-state-read.err"
+write_errors="${audit_dir}/deploy-state-claim.err"
+answer="${base}/work/deploy-state/already-finished"
+# shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment
+name="${ENVIRONMENT}-deploy-state"
+# shellcheck disable=SC2154 # VERSION set by final environment image build, validated by validate-environment
+this_version="${VERSION}"
+this_pod="${HOSTNAME:-}"
+purpose="claim-deploy"
+
+redeploy="${DEPLOY_VERSION_FINISHED_REDEPLOY:-true}"
+wait_limit="${DEPLOY_CLAIM_WAIT:-86400}"
+wait_poll="${DEPLOY_CLAIM_POLL:-5}"
+wait_poll_double_after="${DEPLOY_CLAIM_POLL_DOUBLE_AFTER:-60}"
+wait_poll_doubles="${DEPLOY_CLAIM_POLL_DOUBLES:-3}"
+
+mkdir -p "${audit_dir}" "$(dirname "${answer}")"
+rm -f "${answer}"
+
+# One value from the deploy state as it was read. Nothing if it is not there.
+recorded_value() {
+  yq -p=json "$1 // \"\"" <<< "${recorded}" 2>> "${read_errors}" || true
+}
+
+# Say that this deploy has started, in the phase given and with this pod as
+# its holder. Given a resourceVersion, the write is refused unless the deploy
+# state is still at it.
+write_started() {
+  local at_version="$1"
+  local now
+  now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+  local condition=""
+  if [[ -n "${at_version}" ]]; then
+    condition="\"metadata\":{\"resourceVersion\":$(deploy_state_string "${at_version}")},"
+  fi
+  local keys
+  keys="\"version\":$(deploy_state_string "${this_version}"),\"state\":\"deploying\",\"phase\":$(deploy_state_string "${phase}"),\"lock\":null,\"holder\":$(deploy_state_string "${this_pod}"),\"started\":\"${now}\",\"updated\":\"${now}\",\"failed-phase\":null,\"exit-code\":null"
+  k patch configmap "${name}" --type merge -p "{${condition}\"data\":{${keys}}}" >> "${audit_log}" 2> "${write_errors}"
+}
+
+began=$(date -u '+%s')
+waited_for=""
+took_over=false
+
+while true; do
+  if ! recorded=$(k get configmap "${name}" -o json 2> "${read_errors}"); then
+    if grep -q "(NotFound)" "${read_errors}"; then
+      # The first deploy of all: there is no deploy state yet, so it is made
+      if ! deploy_state_create "${audit_log}"; then
+        log "Could not make the deploy state ConfigMap ${name}, carrying on without it - inspect ${audit_log}"
+        exit 0
+      fi
+      continue
+    fi
+    log "Could not read the deploy state in ConfigMap ${name}, so waiting for no other deploy and deploying as normal - inspect ${read_errors}"
+    write_started "" || true
+    exit 0
+  fi
+
+  state=$(recorded_value '.data.state')
+  holder=$(recorded_value '.data.holder')
+  at_version=$(recorded_value '.metadata.resourceVersion')
+
+  # Another deploy is in flight
+  if [[ "${state}" == "deploying" && -n "${holder}" && "${holder}" != "${this_pod}" && "${took_over}" != "true" ]]; then
+    now=$(date -u '+%s')
+    waited=$(( now - began ))
+    if [[ ${waited} -lt ${wait_limit} ]]; then
+      notify-once "${purpose}" "Another deploy of ${ENVIRONMENT} is in flight (version $(recorded_value '.data.version'), pod ${holder}) - waiting up to $(seconds_said "${wait_limit}") for it to finish
+To stop waiting sooner, when that pod is gone for good:
+  kubectl -n ${ENVIRONMENT} patch configmap ${name} --type merge -p '{\"data\":{\"state\":\"interrupted\"}}'"
+      waited_for="${holder}"
+      # Never past the end of the wait, so taking over comes on time
+      pause=$(poll_period "${waited}" "${wait_poll}" "${wait_poll_double_after}" "${wait_poll_doubles}")
+      if [[ ${pause} -gt $(( wait_limit - waited )) ]]; then
+        pause=$(( wait_limit - waited ))
+      fi
+      sleep "${pause}"
+      continue
+    fi
+    notify-once "${purpose}" "The other deploy has not finished after $(seconds_said "${wait_limit}") - taking over"
+    took_over=true
+  fi
+
+  # Nothing is in flight. A version that has already finished is not deployed
+  # again when it has been told not to be.
+  if [[ "${redeploy}" == "false" && "${state}" == "stable" && "$(recorded_value '.data["finished-version"]')" == "${this_version}" ]]; then
+    finished_at=$(recorded_value '.data["finished-at"]')
+    printf '%s\n' "${finished_at}" > "${answer}"
+    log "Version ${this_version} already finished deploying at ${finished_at}"
+    exit 0
+  fi
+
+  if write_started "${at_version}"; then
+    if [[ -n "${waited_for}" && "${took_over}" != "true" ]]; then
+      notify-once "${purpose}" "The other deploy has finished - starting"
+    fi
+    exit 0
+  fi
+  cat "${write_errors}" >> "${audit_log}"
+
+  # Refused because something wrote to it between our look and our write:
+  # another deploy starting at the same moment, or the one in flight moving on
+  if grep -q "the object has been modified" "${write_errors}"; then
+    log "The deploy state changed between reading it and claiming it, looking again"
+    continue
+  fi
+
+  log "Could not record in ConfigMap ${name} that this deploy has started, carrying on - inspect ${audit_log}"
+  exit 0
+done

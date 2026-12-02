@@ -3,7 +3,8 @@
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
 # Tests for record-deploy-state: what a deploy is doing, and how the last one
-# ended, written to one ConfigMap in the environment's own namespace.
+# ended, written to one ConfigMap in the environment's own namespace. That a
+# deploy has started is claim-deploy's to say, and is tested with it.
 
 load test_helper
 
@@ -37,15 +38,8 @@ the_patch() {
   cat "${K_LOG}"
 }
 
-@test "record-deploy-state started says which version is deploying, in which phase and since when, and clears the lock and the last failure" {
-  already_there
-  run record-deploy-state started "Pre-validation"
-  [ "$status" -eq 0 ]
-  [[ "$(the_patch)" =~ ^${PATCH}\ \{\"data\":\{\"version\":\"1\.2\.3\",\"state\":\"deploying\",\"phase\":\"Pre-validation\",\"lock\":null,\"started\":${WHEN},\"updated\":${WHEN},\"failed-phase\":null,\"exit-code\":null\}\}$ ]]
-}
-
-@test "record-deploy-state makes the ConfigMap when it is not there, by server-side apply as this environment, then writes to it" {
-  run record-deploy-state started "Pre-validation"
+@test "record-deploy-state makes the ConfigMap again when it has gone, by server-side apply as this environment, then writes to it" {
+  run record-deploy-state phase "Main deploy" "Deploy"
   [ "$status" -eq 0 ]
   local manifest="${TEST_RUN_BASE}/work/deploy-state/configmap-deploy-state.yaml"
   [ "$(wc -l < "${K_LOG}")" -eq 3 ]
@@ -55,7 +49,7 @@ the_patch() {
 }
 
 @test "record-deploy-state makes the ConfigMap empty but for the label that says whose it is" {
-  run record-deploy-state started "Pre-validation"
+  run record-deploy-state phase "Main deploy" "Deploy"
   [ "$status" -eq 0 ]
   [ "$(<"${TEST_RUN_BASE}/work/deploy-state/configmap-deploy-state.yaml")" = "apiVersion: v1
 kind: ConfigMap
@@ -66,7 +60,7 @@ metadata:
 }
 
 @test "record-deploy-state makes the ConfigMap once: when it is there it only writes" {
-  record-deploy-state started "Pre-validation"
+  record-deploy-state phase "Pre-validation"
   record-deploy-state phase "Preparing manifests"
   [ "$(grep -c -- "^apply " "${K_LOG}")" -eq 1 ]
   [ "$(tail -n 1 "${K_LOG}" | cut -d' ' -f1-3)" = "patch configmap run-omg-deploy-state" ]
@@ -90,30 +84,29 @@ metadata:
   [[ "$(the_patch)" =~ ^${PATCH}\ \{\"data\":\{\"phase\":\"Checking\ stability\",\"lock\":null,\"updated\":${WHEN}\}\}$ ]]
 }
 
-@test "record-deploy-state failed says the version, the phase that failed and what it exited with, and that no lock is held" {
+@test "record-deploy-state failed says the version, the phase that failed and what it exited with, and that no lock or holder is left" {
   already_there
   run record-deploy-state failed "Main deploy" 56
   [ "$status" -eq 0 ]
-  [[ "$(the_patch)" =~ ^${PATCH}\ \{\"data\":\{\"version\":\"1\.2\.3\",\"state\":\"failed\",\"lock\":null,\"failed-phase\":\"Main\ deploy\",\"exit-code\":\"56\",\"updated\":${WHEN}\}\}$ ]]
+  [[ "$(the_patch)" =~ ^${PATCH}\ \{\"data\":\{\"version\":\"1\.2\.3\",\"state\":\"failed\",\"lock\":null,\"holder\":null,\"failed-phase\":\"Main\ deploy\",\"exit-code\":\"56\",\"updated\":${WHEN}\}\}$ ]]
 }
 
-@test "record-deploy-state interrupted says only that, and that no lock is held" {
+@test "record-deploy-state interrupted says only that, and that no lock or holder is left" {
   already_there
   run record-deploy-state interrupted
   [ "$status" -eq 0 ]
-  [[ "$(the_patch)" =~ ^${PATCH}\ \{\"data\":\{\"state\":\"interrupted\",\"lock\":null,\"updated\":${WHEN}\}\}$ ]]
+  [[ "$(the_patch)" =~ ^${PATCH}\ \{\"data\":\{\"state\":\"interrupted\",\"lock\":null,\"holder\":null,\"updated\":${WHEN}\}\}$ ]]
 }
 
 @test "record-deploy-state finished is the whole end in one write: stable, the last phase, and which version finished and when" {
   already_there
   run record-deploy-state finished "Complete"
   [ "$status" -eq 0 ]
-  [[ "$(the_patch)" =~ ^${PATCH}\ \{\"data\":\{\"state\":\"stable\",\"phase\":\"Complete\",\"lock\":null,\"finished-version\":\"1\.2\.3\",\"finished-at\":${WHEN},\"updated\":${WHEN}\}\}$ ]]
+  [[ "$(the_patch)" =~ ^${PATCH}\ \{\"data\":\{\"state\":\"stable\",\"phase\":\"Complete\",\"lock\":null,\"holder\":null,\"finished-version\":\"1\.2\.3\",\"finished-at\":${WHEN},\"updated\":${WHEN}\}\}$ ]]
 }
 
 @test "record-deploy-state never names the last finished run except when a run finishes" {
   already_there
-  record-deploy-state started "Pre-validation"
   record-deploy-state phase "Main deploy" "Deploy"
   record-deploy-state failed "Main deploy" 56
   record-deploy-state interrupted
@@ -139,9 +132,9 @@ metadata:
 
 @test "record-deploy-state does not fail when the ConfigMap cannot be made" {
   cluster_fails apply
-  run record-deploy-state started "Pre-validation"
+  run record-deploy-state phase "Main deploy" "Deploy"
   [ "$status" -eq 0 ]
-  grep -qF "Could not record the deploy state (started)" "${TEST_RUN_BASE}/work/container.log"
+  grep -qF "Could not record the deploy state (phase)" "${TEST_RUN_BASE}/work/container.log"
 }
 
 @test "record-deploy-state fails only on being called wrongly" {
@@ -149,7 +142,7 @@ metadata:
   [ "$status" -eq 42 ]
   run record-deploy-state celebrated
   [ "$status" -eq 42 ]
-  run record-deploy-state started
+  run record-deploy-state started "Pre-validation"
   [ "$status" -eq 42 ]
   run record-deploy-state phase
   [ "$status" -eq 42 ]

@@ -5,10 +5,10 @@
 # Record in the cluster what this deploy is doing and how the last one ended:
 # one ConfigMap in the environment's own namespace, <environment>-deploy-state.
 # It is what someone looking from outside, or a run-platform waiting for a
-# child, has to go by. A deploy reads it back for one thing only, in
-# deploy-version-finished: whether this version has already finished.
+# child, has to go by. A deploy reads it back in one place only, claim-deploy,
+# which is also what says that a deploy has started: whether another deploy is
+# in flight, and whether this version has already finished.
 #
-#   record-deploy-state started <phase>
 #   record-deploy-state phase <phase> [lock]
 #   record-deploy-state failed <phase> <exit code>
 #   record-deploy-state interrupted
@@ -25,6 +25,8 @@
 #   lock           the lock that phase is in, by name. Not there outside one.
 #                  Written with the phase, in the one write, so the two never
 #                  disagree.
+#   holder         the pod doing the deploying, while one is. claim-deploy
+#                  writes it, and it goes when the deploy ends, however it ends.
 #   started        when this deploy began
 #   updated        when this was last written
 #   failed-phase   the phase that failed, after a failure
@@ -44,11 +46,9 @@
 # deploy that fails cannot disturb the last finished run, and nothing has to
 # be read back first. Times are UTC.
 #
-# The ConfigMap is not declared in any manifest. The first write of all finds
-# none and makes it the way a deploy applies everything else: by server-side
-# apply under this environment's field manager, so that it is plain whose it
-# is. It is made with one label, kaptain.org/environment, because an apply that
-# sets nothing leaves no owner behind. Clean up leaves it alone by name.
+# The ConfigMap is not declared in any manifest. claim-deploy makes it, the
+# first time, and a write here that finds it gone makes it again the same way.
+# Clean up leaves it alone by name.
 #
 # A deploy must not fail because it could not write this down. Anything that
 # goes wrong here is logged, and the exit is 0 all the same. Only being called
@@ -57,9 +57,11 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/deploy-state.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/deploy-state.bash"
 
 usage() {
-  echo "Usage: record-deploy-state started <phase> | phase <phase> [lock] | failed <phase> <exit code> | interrupted | finished <phase>" >&2
+  echo "Usage: record-deploy-state phase <phase> [lock] | failed <phase> <exit code> | interrupted | finished <phase>" >&2
   exit "${EXIT_INTERNAL}"
 }
 
@@ -73,39 +75,27 @@ audit_log="${audit_dir}/deploy-state.log"
 name="${ENVIRONMENT}-deploy-state"
 now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 
-# A value as a JSON string
-quoted() {
-  local value="$1"
-  value="${value//\\/\\\\}"
-  value="${value//\"/\\\"}"
-  printf '"%s"' "${value}"
-}
-
 # The keys this event writes, as the inside of a JSON object. null removes a key.
 case "${event}" in
-  started)
-    [[ $# -eq 2 ]] || usage
-    keys="\"version\":$(quoted "${VERSION:-}"),\"state\":\"deploying\",\"phase\":$(quoted "$2"),\"lock\":null,\"started\":\"${now}\",\"updated\":\"${now}\",\"failed-phase\":null,\"exit-code\":null"
-    ;;
   phase)
     [[ $# -eq 2 || $# -eq 3 ]] || usage
     lock="null"
     if [[ -n "${3:-}" ]]; then
-      lock=$(quoted "$3")
+      lock=$(deploy_state_string "$3")
     fi
-    keys="\"phase\":$(quoted "$2"),\"lock\":${lock},\"updated\":\"${now}\""
+    keys="\"phase\":$(deploy_state_string "$2"),\"lock\":${lock},\"updated\":\"${now}\""
     ;;
   failed)
     [[ $# -eq 3 ]] || usage
-    keys="\"version\":$(quoted "${VERSION:-}"),\"state\":\"failed\",\"lock\":null,\"failed-phase\":$(quoted "$2"),\"exit-code\":$(quoted "$3"),\"updated\":\"${now}\""
+    keys="\"version\":$(deploy_state_string "${VERSION:-}"),\"state\":\"failed\",\"lock\":null,\"holder\":null,\"failed-phase\":$(deploy_state_string "$2"),\"exit-code\":$(deploy_state_string "$3"),\"updated\":\"${now}\""
     ;;
   interrupted)
     [[ $# -eq 1 ]] || usage
-    keys="\"state\":\"interrupted\",\"lock\":null,\"updated\":\"${now}\""
+    keys="\"state\":\"interrupted\",\"lock\":null,\"holder\":null,\"updated\":\"${now}\""
     ;;
   finished)
     [[ $# -eq 2 ]] || usage
-    keys="\"state\":\"stable\",\"phase\":$(quoted "$2"),\"lock\":null,\"finished-version\":$(quoted "${VERSION:-}"),\"finished-at\":\"${now}\",\"updated\":\"${now}\""
+    keys="\"state\":\"stable\",\"phase\":$(deploy_state_string "$2"),\"lock\":null,\"holder\":null,\"finished-version\":$(deploy_state_string "${VERSION:-}"),\"finished-at\":\"${now}\",\"updated\":\"${now}\""
     ;;
   *)
     usage
@@ -119,25 +109,10 @@ write() {
   k patch configmap "${name}" --type merge -p "${patch}" >> "${audit_log}" 2>&1
 }
 
-# Make the ConfigMap, empty, as this environment's own
-create() {
-  local manifest="${base}/work/deploy-state/configmap-deploy-state.yaml"
-  mkdir -p "$(dirname "${manifest}")"
-  cat > "${manifest}" << YAML
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ${name}
-  labels:
-    kaptain.org/environment: ${ENVIRONMENT}
-YAML
-  apply "${manifest}" >> "${audit_log}" 2>&1
-}
-
-# The first write of all finds no ConfigMap, and makes it
+# A ConfigMap that has gone since claim-deploy made it is made again
 if ! write; then
   if tail -n 1 "${audit_log}" | grep -q "(NotFound)"; then
-    if ! create || ! write; then
+    if ! deploy_state_create "${audit_log}" || ! write; then
       log "Could not record the deploy state (${event}) in ConfigMap ${name}, carrying on - inspect ${audit_log}"
     fi
   else

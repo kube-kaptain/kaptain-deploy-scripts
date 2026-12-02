@@ -370,6 +370,9 @@ if ! run "${SCRIPT_DIR}/plugins/token-name-validators/${TOKEN_NAME_STYLE}" "${de
   fails_with "${EXIT_TOKEN_NAMES_REFUSED}"
 fi
 run assemble-secrets
+# Each Secret the build left marked for it is named for what it now holds, and
+# what refers to it follows. Nothing to do when the build named them itself.
+run checksum-secrets
 
 # After the secret work so work/manifests is complete when it is copied out to
 # the dirs each step applies from: the stages, and on a run-platform self and

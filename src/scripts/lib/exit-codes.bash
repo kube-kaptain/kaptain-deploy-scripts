@@ -16,7 +16,7 @@
 #   128 + N    killed by signal N: 137 is a kill or out of memory, 143 SIGTERM
 #
 # So 5 to 125 is all fair game for us. 42 is taken for our own side being
-# broken, and the rest is for deployment failures. Only 43 to 68 are in use so
+# broken, and the rest is for deployment failures. Only 43 to 69 are in use so
 # far: a new one can go anywhere in 5 to 125 that is free, as long as the
 # first and last names below still enclose them all.
 #
@@ -98,8 +98,11 @@ EXIT_REAPPLIED_AGAIN=66
 EXIT_TOKEN_NAMES_REFUSED=67
 # Token substitution failed
 EXIT_SUBSTITUTION_FAILED=68
+# A Secret could not be given its checksum name, or another kind still carried
+# the checksum marker the build should have replaced
+EXIT_SECRET_CHECKSUMS_FAILED=69
 
-EXIT_DEPLOYMENT_LAST=68
+EXIT_DEPLOYMENT_LAST=69
 
 # Not chosen by us: what a shell exits with on Ctrl+C (128 + SIGINT), which
 # deploy keeps to when an operator interrupts it

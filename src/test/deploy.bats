@@ -73,6 +73,18 @@ teardown() {
   [[ "${result}" == *"sk-test-key-abc-456"* ]]
 }
 
+@test "deploy names a Secret the build left marked for its checksum, and what refers to it, before the tree is split" {
+  yq -i '.metadata.name = "my-app-secret-checksum"' "${TEST_RUN_BASE}/manifests/secret.template.yaml"
+  yq -i '.spec.template.spec.containers[0].envFrom[0].secretRef.name = "my-app-secret-checksum"' "${TEST_RUN_BASE}/manifests/deployment.yaml"
+
+  run deploy
+  [ "$status" -eq 0 ]
+  local named
+  named=$(yq '.metadata.name' "${TEST_RUN_BASE}/work/stages/deploy/secret.yaml")
+  [[ "${named}" =~ ^my-app-[a-z2-7]{5}$ ]]
+  [ "$(yq '.spec.template.spec.containers[0].envFrom[0].secretRef.name' "${TEST_RUN_BASE}/work/stages/deploy/deployment.yaml")" = "${named}" ]
+}
+
 @test "deploy copies an environment's whole tree to the deploy stage and applies from there" {
   run deploy
   [ "$status" -eq 0 ]
@@ -821,7 +833,7 @@ job_among_the_fixtures() {
 
 @test "deploy calls a code none of our scripts chose an unhandled error, whichever step it comes from, and asks for it to be reported" {
   local code
-  for code in 1 2 3 4 41 69 125 126 127 137; do
+  for code in 1 2 3 4 41 124 125 126 127 137; do
     # A fresh work dir each time round, with the mock cluster put back in it
     rm -rf "${TEST_RUN_BASE}/work"
     mkdir -p "${TEST_RUN_BASE}/work"
@@ -914,6 +926,17 @@ MOCK
   [ "$status" -eq 67 ]
   grep -q "^FAILURE: Deployment error during 'Processing secrets'$" "${TEST_RUN_BASE}/work/notifications.log"
   grep -q "Command: token name validator UPPER_SNAKE" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"please report upstream"* ]]
+}
+
+@test "deploy reports a Secret it cannot name for its checksum as a deployment error with its own exit code" {
+  # Marked, and a checksum length longer than a hash is
+  export RESOURCE_CHECKSUM_LENGTH=60
+  yq -i '.metadata.name = "my-app-secret-checksum"' "${TEST_RUN_BASE}/manifests/secret.template.yaml"
+  run deploy
+  [ "$status" -eq 69 ]
+  grep -q "^FAILURE: Deployment error during 'Processing secrets'$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "Command: checksum-secrets$" "${TEST_RUN_BASE}/work/notifications.log"
   [[ "$output" != *"please report upstream"* ]]
 }
 

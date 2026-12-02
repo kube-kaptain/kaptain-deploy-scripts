@@ -11,7 +11,11 @@ setup() {
   setup_test_dirs
   install_mock_k
   install_mock_notify
+  install_mock_clock
+  install_mock_sleep_that_moves_the_clock
   mkdir -p "${TEST_RUN_BASE}/work/audit/kubectl"
+  clock_reads 1000
+  SLEEPS="${TEST_RUN_BASE}/work/sleeps.log"
   export ENVIRONMENT="run-platform-test"
   export ENVIRONMENT_TYPE="meta-env"
   SEED="${TEST_RUN_BASE}/work/seed"
@@ -117,8 +121,9 @@ changed_child() {
   cluster_holds "${SEED}/${child}/deployment.yaml" "${LIVE}/deployment-${child}.yaml"
 }
 
+# How many times a child's whole set was applied
 applies_of() {
-  grep -c -- "-R -f ${SEED}/$1" "${K_LOG}" || true
+  grep -c -- "-R -f ${SEED}/$1\$" "${K_LOG}" || true
 }
 
 @test "reapply-seeds-if-changed refuses to run on anything but a run-platform" {
@@ -240,7 +245,7 @@ applies_of() {
   run reapply-seeds-if-changed
   [ "$status" -eq 0 ]
   local applied started
-  applied=$(grep -n -- "-R -f ${SEED}/run-omg" "${K_LOG}" | cut -d: -f1)
+  applied=$(grep -n -- "-R -f ${SEED}/run-omg\$" "${K_LOG}" | cut -d: -f1)
   started=$(grep -n -- "^create job" "${K_LOG}" | cut -d: -f1)
   [ "${applied}" -lt "${started}" ]
 }
@@ -389,12 +394,88 @@ job_mode_child_whose_cronjob_changed() {
   [ "$(applies_of run-omg)" -eq 0 ]
 }
 
-@test "reapply-seeds-if-changed fails as a cluster that could not be read when a child's CronJob cannot be read after the apply, starting no Job" {
+# Beside keelson: the deployer CronJob is applied by itself and first, on
+# condition that nothing has written to it since it was read
+
+@test "reapply-seeds-if-changed applies a job-mode child's CronJob by itself first, at the version it read, then the rest of the set without it" {
   job_mode_child_whose_cronjob_changed
-  cluster_stops_answering_after apply
   run reapply-seeds-if-changed
-  [ "$status" -eq 57 ]
-  [[ "$output" == *"Could not read the live CronJob for run-omg, to tell whether reapplying its manifests changed it"* ]]
+  [ "$status" -eq 0 ]
+  [ "$(applied_files)" = "${SEED}/run-omg/cronjob.yaml at version 7
+${SEED}/run-omg/configmap.yaml" ]
+  # And the set is left as it was written: the version is not kept in the file
+  [ "$(yq '.metadata.resourceVersion // "none"' "${SEED}/run-omg/cronjob.yaml")" = "none" ]
+  [ -f "${SEED}/run-omg/cronjob.yaml" ]
+}
+
+@test "reapply-seeds-if-changed applies none of the rest when the CronJob is refused for any other reason" {
+  job_mode_child_whose_cronjob_changed
+  cluster_fails apply
+  run reapply-seeds-if-changed
+  [ "$status" -eq 56 ]
+  [[ "$output" == *"Reapplying the run-omg CronJob failed"* ]]
+  [ "$(applies_of run-omg)" -eq 0 ]
   run grep -- "^create job" "${K_LOG}"
   [ "$status" -eq 1 ]
+  [ ! -e "${SLEEPS}" ]
+}
+
+@test "reapply-seeds-if-changed looks at a child again when its CronJob was written to between reading and applying, then applies and starts one Job" {
+  job_mode_child_whose_cronjob_changed
+  cluster_refuses_stale_apply 1
+  run reapply-seeds-if-changed
+  [ "$status" -eq 0 ]
+  [ "$(applies_of run-omg)" -eq 1 ]
+  [ "$(grep -c -- "^create job" "${K_LOG}")" -eq 1 ]
+  [ "$(tr '\n' ' ' < "${SLEEPS}")" = "5 " ]
+  grep -qF "The run-omg CronJob was written to by something else between reading it and applying it, looking again in 5 seconds (try 1 of 5)" "${TEST_RUN_BASE}/work/container.log"
+  # Said once that it differs, however many looks it took
+  [ "$(grep -c "The run-omg manifests differ from its resources" "${NOTIFICATIONS}")" -eq 1 ]
+}
+
+@test "reapply-seeds-if-changed keeps the tag keelson moved the CronJob to in between, and still starts a Job for its own change" {
+  job_mode_child_whose_cronjob_changed
+  # Keelson bumps the live CronJob from 1.0.4 to 1.0.7 between our read and our apply
+  write_cronjob "${LIVE}/cronjob-bumped.yaml" run-omg run-omg-aaaaa
+  yq --inplace '.spec.jobTemplate.spec.template.spec.containers[0].image = "ghcr.io/org/run/run-omg:1.0.7"' "${LIVE}/cronjob-bumped.yaml"
+  cluster_holds_after_refusal "${SEED}/run-omg/cronjob.yaml" "${LIVE}/cronjob-bumped.yaml"
+  cluster_refuses_stale_apply 1
+  run reapply-seeds-if-changed
+  [ "$status" -eq 0 ]
+  # What it applied the second time carries keelson's tag, not the one it was built with
+  [ "$(yq '.spec.jobTemplate.spec.template.spec.containers[0].image' "$(cluster_path "${SEED}/run-omg/cronjob.yaml")")" = "ghcr.io/org/run/run-omg:1.0.7" ]
+  [ "$(yq '.spec.jobTemplate.spec.template.spec.volumes[0].configMap.name' "$(cluster_path "${SEED}/run-omg/cronjob.yaml")")" = "run-omg-bbbbb" ]
+  [ "$(grep -c -- "^create job" "${K_LOG}")" -eq 1 ]
+}
+
+@test "reapply-seeds-if-changed gives up on a CronJob that is refused five times running, pausing twice as long each time, and applies nothing of the rest" {
+  job_mode_child_whose_cronjob_changed
+  cluster_refuses_stale_apply 9
+  run reapply-seeds-if-changed
+  [ "$status" -eq 56 ]
+  [[ "$output" == *"The run-omg CronJob kept being written to by something else. Tried to apply it 5 times and all were refused - inspect "* ]]
+  [ "$(tr '\n' ' ' < "${SLEEPS}")" = "5 10 20 40 " ]
+  [ "$(applies_of run-omg)" -eq 0 ]
+  run grep -- "^create job" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "reapply-seeds-if-changed takes how many tries and the first pause from the environment" {
+  export REAPPLY_TRIES=3
+  export REAPPLY_RETRY_PAUSE=2
+  job_mode_child_whose_cronjob_changed
+  cluster_refuses_stale_apply 9
+  run reapply-seeds-if-changed
+  [ "$status" -eq 56 ]
+  [[ "$output" == *"Tried to apply it 3 times and all were refused"* ]]
+  [ "$(tr '\n' ' ' < "${SLEEPS}")" = "2 4 " ]
+}
+
+@test "reapply-seeds-if-changed applies a deployment-mode child's set in one apply, with no version in it" {
+  changed_child run-alpha
+  run reapply-seeds-if-changed
+  [ "$status" -eq 0 ]
+  run grep -F "at version" "${TEST_RUN_BASE}/work/mock-k-cluster/applied-files.log"
+  [ "$status" -eq 1 ]
+  [ "$(applies_of run-alpha)" -eq 1 ]
 }

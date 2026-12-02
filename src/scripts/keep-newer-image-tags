@@ -45,17 +45,6 @@ fi
 
 mkdir -p "${live_dir}"
 
-# An image reference without its tag, empty if it has no tag to compare:
-# untagged, or pinned by digest. The tag is what follows the last colon, but
-# only when that colon is in the last path segment, so a registry port is not
-# mistaken for one.
-image_repository() {
-  local image="$1"
-  if [[ "${image}" != *@* && "${image##*/}" == *:* ]]; then
-    printf '%s' "${image%:*}"
-  fi
-}
-
 shopt -s globstar nullglob
 for file in "${set_dir}"/**/*.yaml; do
   relative="${file#"${set_dir}/"}"

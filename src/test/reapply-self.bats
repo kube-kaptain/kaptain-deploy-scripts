@@ -11,7 +11,11 @@ setup() {
   setup_test_dirs
   install_mock_k
   install_mock_notify
+  install_mock_clock
+  install_mock_sleep_that_moves_the_clock
   mkdir -p "${TEST_RUN_BASE}/work/audit/kubectl"
+  clock_reads 1000
+  SLEEPS="${TEST_RUN_BASE}/work/sleeps.log"
   export ENVIRONMENT="run-platform-test"
   export ENVIRONMENT_TYPE="meta-env"
   export DEPLOY_MODE="deployment"
@@ -267,8 +271,9 @@ cluster_holds_previous_config() {
   cluster_holds_previous_config cronjob
   run reapply-self-if-changed
   [ "$status" -eq 0 ]
+  # After the last of it: the CronJob by itself, then the rest of the set
   local applied started
-  applied=$(grep -n -- "-R -f ${SELF}" "${K_LOG}" | cut -d: -f1)
+  applied=$(grep -n -- "-R -f ${SELF}\$" "${K_LOG}" | cut -d: -f1)
   started=$(grep -n -- "^create job" "${K_LOG}" | cut -d: -f1)
   [ "${applied}" -lt "${started}" ]
 }
@@ -368,5 +373,124 @@ MOCK
   run reapply-self-if-changed
   [ "$status" -eq 57 ]
   [[ "$output" == *"Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changed it"* ]]
+  [ ! -f "${OUTCOME}" ]
+}
+
+# Job mode beside keelson: a newer tag on our own CronJob means a newer deploy
+# of us is on its way, and otherwise the CronJob is applied by itself and
+# first, on condition that nothing has written to it since it was read
+
+# Our own CronJob as keelson has left it: on a newer image tag
+keelson_moved_our_cronjob_to() {
+  local tag="$1"
+  local document="${LIVE}/cronjob-moved-on.yaml"
+  write_cronjob "${document}" run-platform-test-aaaaa
+  TAG="${tag}" yq --inplace '.spec.jobTemplate.spec.template.spec.containers[0].image = "ghcr.io/org/run/run-platform-test:" + strenv(TAG)' "${document}"
+  printf '%s' "${document}"
+}
+
+@test "reapply-self-if-changed in job mode stops, comparing and applying nothing, when our CronJob in the cluster is on a newer tag than ours" {
+  export DEPLOY_MODE="job"
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  write_configmap "${SELF}/configmap.yaml" run-platform-test-bbbbb
+  write_cronjob "${SELF}/cronjob.yaml" run-platform-test-bbbbb
+  cluster_holds "${SELF}/cronjob.yaml" "$(keelson_moved_our_cronjob_to 1.0.7)"
+  run reapply-self-if-changed
+  [ "$status" -eq 0 ]
+  [ "$(<"${OUTCOME}")" = "superseded" ]
+  grep -qxF "INFO: A Job launched from our CronJob is already running at 1.0.7, newer than this Job's 1.0.4. The newer image supersedes this, so this one stops here." "${NOTIFICATIONS}"
+  # One look at our CronJob, and nothing else asked of the cluster
+  [ "$(<"${K_LOG}")" = "get -f ${SELF}/cronjob.yaml -o json" ]
+  [ ! -e "${TEST_RUN_BASE}/work/mock-k-cluster/applied-files.log" ]
+}
+
+@test "reapply-self-if-changed in job mode does not stop for a tag that is the same as ours or older" {
+  export DEPLOY_MODE="job"
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  local tag
+  for tag in 1.0.4 1.0.3; do
+    write_cronjob "${SELF}/cronjob.yaml"
+    cluster_holds "${SELF}/cronjob.yaml" "$(keelson_moved_our_cronjob_to "${tag}")"
+    run reapply-self-if-changed
+    [ "$status" -eq 0 ]
+    [ "$(<"${OUTCOME}")" = "continue" ]
+  done
+}
+
+@test "reapply-self-if-changed in deployment mode never stops for a newer tag: Kubernetes replaces that pod itself" {
+  write_deployment "${SELF}/deployment.yaml"
+  write_deployment "${LIVE}/deployment.yaml"
+  yq --inplace '.spec.template.spec.containers[0].image = "ghcr.io/org/run/run-platform-test:1.0.7"' "${LIVE}/deployment.yaml"
+  cluster_holds "${SELF}/deployment.yaml" "${LIVE}/deployment.yaml"
+  run reapply-self-if-changed
+  [ "$status" -eq 0 ]
+  [ "$(<"${OUTCOME}")" = "continue" ]
+}
+
+@test "reapply-self-if-changed in job mode applies our CronJob by itself first, at the version it read, then the rest of the set without it" {
+  export DEPLOY_MODE="job"
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  cluster_holds_previous_config cronjob
+  run reapply-self-if-changed
+  [ "$status" -eq 0 ]
+  [ "$(applied_files)" = "${SELF}/cronjob.yaml at version 7
+${SELF}/configmap.yaml" ]
+  [ "$(yq '.metadata.resourceVersion // "none"' "${SELF}/cronjob.yaml")" = "none" ]
+}
+
+@test "reapply-self-if-changed in job mode looks again when our CronJob was written to between reading and applying, and stops on finding a newer tag there" {
+  export DEPLOY_MODE="job"
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  cluster_holds_previous_config cronjob
+  cluster_holds_after_refusal "${SELF}/cronjob.yaml" "$(keelson_moved_our_cronjob_to 1.0.7)"
+  cluster_refuses_stale_apply 1
+  run reapply-self-if-changed
+  [ "$status" -eq 0 ]
+  [ "$(<"${OUTCOME}")" = "superseded" ]
+  [ "$(tr '\n' ' ' < "${SLEEPS}")" = "5 " ]
+  grep -qF "Our own CronJob was written to by something else between reading it and applying it, looking again in 5 seconds (try 1 of 5)" "${TEST_RUN_BASE}/work/container.log"
+  # Nothing of ours went into the cluster, and no Job was started
+  [ ! -e "${TEST_RUN_BASE}/work/mock-k-cluster/applied-files.log" ]
+  run grep -- "^create job" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "reapply-self-if-changed in job mode looks again and hands over when what wrote to our CronJob left its tag alone" {
+  export DEPLOY_MODE="job"
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  cluster_holds_previous_config cronjob
+  cluster_refuses_stale_apply 1
+  run reapply-self-if-changed
+  [ "$status" -eq 0 ]
+  [ "$(<"${OUTCOME}")" = "handed-over" ]
+  [ "$(grep -c -- "^create job" "${K_LOG}")" -eq 1 ]
+  # Said once that it differs, however many looks it took
+  [ "$(grep -c "Our manifests differ from our resources" "${NOTIFICATIONS}")" -eq 1 ]
+}
+
+@test "reapply-self-if-changed in job mode gives up on our CronJob when it is refused five times running, pausing twice as long each time" {
+  export DEPLOY_MODE="job"
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  cluster_holds_previous_config cronjob
+  cluster_refuses_stale_apply 9
+  run reapply-self-if-changed
+  [ "$status" -eq 56 ]
+  [[ "$output" == *"Our own CronJob kept being written to by something else. Tried to apply it 5 times and all were refused - inspect "* ]]
+  [ "$(tr '\n' ' ' < "${SLEEPS}")" = "5 10 20 40 " ]
+  [ ! -f "${OUTCOME}" ]
+  run grep -- "^create job" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "reapply-self-if-changed in job mode fails at once, applying none of the rest, when our CronJob is refused for any other reason" {
+  export DEPLOY_MODE="job"
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  cluster_holds_previous_config cronjob
+  cluster_fails apply
+  run reapply-self-if-changed
+  [ "$status" -eq 56 ]
+  [[ "$output" == *"Reapplying our own manifests failed"* ]]
+  [[ "$output" == *"apply-force ${SELF} takes them back"* ]]
+  [ ! -e "${SLEEPS}" ]
   [ ! -f "${OUTCOME}" ]
 }

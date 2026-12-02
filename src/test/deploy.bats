@@ -282,6 +282,24 @@ line_of() {
   [ "$status" -eq 1 ]
 }
 
+@test "deploy stops, letting go of the deploy and doing nothing more, when a newer deploy of it is already on its way" {
+  run_platform_with_one_seed
+  cat > "${TEST_MOCK_BIN}/reapply-self-if-changed" << 'MOCK'
+#!/usr/bin/env bash
+echo "superseded" > "${RUN_BASE_PATH}/work/self-outcome"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/reapply-self-if-changed"
+  run deploy
+  [ "$status" -eq 0 ]
+  [ "$(tail -n 2 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "phase|Superseded|
+interrupted" ]
+  [[ "$output" != *"Deployment complete"* ]]
+  run grep -- "-R -f ${STAGED}/" "${K_LOG}"
+  [ "$status" -eq 1 ]
+  run grep -- "-R -f ${SEED_SET}" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
 @test "deploy that hands over lets go of the deploy as it goes, so the new Job does not wait for a pod that has gone" {
   run_platform_with_one_seed
   export HOSTNAME="run-platform-test-29384756-abcde"

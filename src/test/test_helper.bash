@@ -325,6 +325,21 @@ for argument in "$@"; do
 done
 held="${cluster}/${manifest//\//_}"
 
+# get -f <manifest> -o json: the live object as JSON, at resourceVersion 7, or
+# NotFound
+if [[ "$1" == "get" && "$*" == *"-o json"* && -n "${manifest}" ]]; then
+  if [[ -f "${cluster}/get-fails" ]]; then
+    echo "Error from server (Forbidden): mocks is forbidden" >&2
+    exit 1
+  fi
+  if [[ -f "${held}" ]]; then
+    yq -o=json '.metadata.resourceVersion = "7"' "${held}"
+    exit 0
+  fi
+  echo "Error from server (NotFound): mocks \"$(basename "${manifest}")\" not found" >&2
+  exit 1
+fi
+
 # get -f <manifest> -o yaml or -o name: the live object, or NotFound
 if [[ "$1" == "get" && ("$*" == *"-o yaml"* || "$*" == *"-o name"*) && -n "${manifest}" ]]; then
   if [[ -f "${cluster}/get-fails" ]]; then
@@ -381,7 +396,9 @@ if [[ "$1" == "apply" && "$*" == *"--dry-run=server"* && "$*" == *"-o yaml"* ]];
   exit 0
 fi
 
-# A real apply puts every manifest it is given into the cluster
+# A real apply puts every manifest it is given into the cluster, and writes
+# each file it applied to applied-files.log, so a test can tell what an apply
+# of a dir did and did not take in
 if [[ "$1" == "apply" && "$*" != *"--dry-run"* && -n "${manifest}" ]]; then
   if [[ -f "${cluster}/apply-fails" ]]; then
     echo "Apply failed with 1 conflict: conflict with \"someone-else\"" >&2
@@ -391,9 +408,32 @@ if [[ "$1" == "apply" && "$*" != *"--dry-run"* && -n "${manifest}" ]]; then
   if [[ -d "${manifest}" ]]; then
     while IFS= read -r applied; do
       cp "${applied}" "${cluster}/${applied//\//_}"
-    done < <(find "${manifest}" -type f -name '*.yaml')
+      echo "${applied}" >> "${cluster}/applied-files.log"
+    done < <(find "${manifest}" -type f -name '*.yaml' | LC_ALL=C sort)
   elif [[ -f "${manifest}" ]]; then
-    cp "${manifest}" "${held}"
+    # One that carries a resourceVersion is conditional on it. It is refused
+    # as a real API server refuses a stale one for as many times as a test
+    # said with cluster_refuses_stale_apply, and each refusal is when whatever
+    # wrote to the object in between shows: cluster_holds_after_refusal
+    at_version=$(yq '.metadata.resourceVersion // ""' "${manifest}")
+    if [[ -n "${at_version}" && -f "${cluster}/apply-stale" ]]; then
+      stale_left=$(<"${cluster}/apply-stale")
+      if [[ "${stale_left}" -gt 0 ]]; then
+        echo "$((stale_left - 1))" > "${cluster}/apply-stale"
+        if [[ -f "${held}.after-refusal" ]]; then
+          mv "${held}.after-refusal" "${held}"
+        fi
+        echo "error: Operation cannot be fulfilled on mocks \"$(basename "${manifest}")\": the object has been modified; please apply your changes to the latest version and try again" >&2
+        exit 1
+      fi
+    fi
+    yq 'del(.metadata.resourceVersion)' "${manifest}" > "${held}"
+    echo "${manifest}${at_version:+ at version ${at_version}}" >> "${cluster}/applied-files.log"
+    # -o json: the object as it is after the apply
+    if [[ "$*" == *"-o json"* ]]; then
+      yq -o=json '.metadata.resourceVersion = "8"' "${held}"
+      exit 0
+    fi
   fi
 fi
 
@@ -417,6 +457,28 @@ cluster_holds() {
   local document="${2:-$1}"
   mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
   cp "${document}" "$(cluster_path "${manifest}")"
+}
+
+# Have the next applies that carry a resourceVersion refused as stale: so many
+# of them, then they go through
+cluster_refuses_stale_apply() {
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  echo "$1" > "${RUN_BASE_PATH}/work/mock-k-cluster/apply-stale"
+}
+
+# What the cluster holds for a manifest once an apply of it has been refused
+# as stale: the object as whatever wrote to it in between left it
+cluster_holds_after_refusal() {
+  local manifest="$1"
+  local document="$2"
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  cp "${document}" "$(cluster_path "${manifest}").after-refusal"
+}
+
+# Every file the fake cluster was given by a real apply, in order, one a line.
+# One applied on condition of a resourceVersion says so: "<file> at version 7"
+applied_files() {
+  cat "${RUN_BASE_PATH}/work/mock-k-cluster/applied-files.log"
 }
 
 # Say what a dry-run of a manifest answers, when it is not just the manifest:

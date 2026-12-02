@@ -442,6 +442,15 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
       record_interrupted
       exit 0
       ;;
+    superseded)
+      # Job mode: keelson has moved our CronJob on to a newer version and
+      # started that version's deploy, which does everything this one would
+      # have and more. This one says it has stopped before it goes, for the
+      # same reason a handover does.
+      change_phase "Superseded"
+      record_interrupted
+      exit 0
+      ;;
     *)
       notify-error "reapply-self-if-changed left no outcome deploy understands in ${work}/self-outcome"
       exit "${EXIT_INTERNAL}"

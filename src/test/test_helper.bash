@@ -184,11 +184,19 @@ fi
 # api-resources: what clean-up-preparation asks. Every kind the cluster
 # serves, as kubectl lists them, and with --verbs=list,delete -o name the names
 # of those that can be listed and deleted. Both are what serve_api_resources
-# and also_serves have written.
+# and also_serves have written. With api-resources-fails there it fails: every
+# time if that file is empty, or for as many more asks as the number in it.
 if [[ "$1" == "api-resources" ]]; then
-  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-fails" ]]; then
-    echo "error: unable to retrieve the complete list of server APIs" >&2
-    exit 1
+  api_resources_fails="${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-fails"
+  if [[ -f "${api_resources_fails}" ]]; then
+    fails_left="$(<"${api_resources_fails}")"
+    if [[ -z "${fails_left}" || "${fails_left}" -gt 0 ]]; then
+      if [[ -n "${fails_left}" ]]; then
+        echo "$(( fails_left - 1 ))" > "${api_resources_fails}"
+      fi
+      echo "error: unable to retrieve the complete list of server APIs" >&2
+      exit 1
+    fi
   fi
   if [[ "$*" == *"-o name"* ]]; then
     cat "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-deletable"

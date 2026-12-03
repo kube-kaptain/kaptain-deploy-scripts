@@ -19,6 +19,13 @@ setup() {
   CLEANUP="${TEST_RUN_BASE}/work/cleanup"
   CLUSTER="${TEST_RUN_BASE}/work/mock-k-cluster"
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  # A sleep that takes no time, and writes down how long it was asked for
+  SLEEPS="${TEST_RUN_BASE}/work/sleeps.log"
+  cat > "${TEST_MOCK_BIN}/sleep" << 'MOCK'
+#!/usr/bin/env bash
+echo "$1" >> "${RUN_BASE_PATH}/work/sleeps.log"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/sleep"
   # Something is always declared: with nothing, the script refuses
   declared apps/v1 Deployment api api/deployment.yaml
 }
@@ -247,11 +254,110 @@ api-resources --verbs=list,delete -o name" ]
   grep -qF "Clean up prepared: 27 kinds served, of which 12 namespaced and 4 cluster-scoped are eligible; 1 namespaced and 1 cluster-scoped resources declared" "${TEST_RUN_BASE}/work/container.log"
 }
 
-@test "clean-up-preparation fails when the cluster cannot be asked which kinds it serves" {
+@test "clean-up-preparation fails when the cluster cannot be asked which kinds it serves, having tried 4 times 5 seconds apart" {
   touch "${CLUSTER}/api-resources-fails"
   run clean-up-preparation
   [ "$status" -eq 57 ]
-  [[ "$output" == *"Could not ask the cluster which kinds it serves"* ]]
+  grep -qxF "ERROR: Could not ask the cluster which kinds it serves, tried 4 times - inspect ${CLEANUP}/api-resources.err" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$(<"${K_LOG}")" = "api-resources --no-headers
+api-resources --no-headers
+api-resources --no-headers
+api-resources --no-headers" ]
+  [ "$(<"${SLEEPS}")" = "5
+5
+5" ]
+  grep -qxF "LOG: Asking the cluster which kinds it serves failed, trying again in 5 seconds (try 1 of 4)" "${TEST_RUN_BASE}/work/container.log"
+  grep -qxF "LOG: Asking the cluster which kinds it serves failed, trying again in 5 seconds (try 3 of 4)" "${TEST_RUN_BASE}/work/container.log"
+}
+
+@test "clean-up-preparation keeps what the cluster said each time it could not be asked" {
+  touch "${CLUSTER}/api-resources-fails"
+  run clean-up-preparation
+  [ "$status" -eq 57 ]
+  [ "$(<"${CLEANUP}/api-resources.err")" = "Try 1 of 4, asking the cluster which kinds it serves:
+error: unable to retrieve the complete list of server APIs
+Try 2 of 4, asking the cluster which kinds it serves:
+error: unable to retrieve the complete list of server APIs
+Try 3 of 4, asking the cluster which kinds it serves:
+error: unable to retrieve the complete list of server APIs
+Try 4 of 4, asking the cluster which kinds it serves:
+error: unable to retrieve the complete list of server APIs" ]
+}
+
+@test "clean-up-preparation tries again when the cluster cannot be asked, carries on once it can, and says in chat that it took retries" {
+  echo 2 > "${CLUSTER}/api-resources-fails"
+  run clean-up-preparation
+  [ "$status" -eq 0 ]
+  [ "$(<"${K_LOG}")" = "api-resources --no-headers
+api-resources --no-headers
+api-resources --no-headers
+api-resources --verbs=list,delete -o name" ]
+  [ "$(<"${SLEEPS}")" = "5
+5" ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "INFO: Retries required to get API response: asking the cluster which kinds it serves took 3 tries - inspect ${CLEANUP}/api-resources.err" ]
+  # What it then lays out is what it would have without the retries
+  grep -qxF "Deployment|apps|deployments.apps|namespaced|true" "${CLEANUP}/all-api-kinds"
+  grep -qF "error: unable to retrieve the complete list of server APIs" "${CLEANUP}/api-resources.err"
+}
+
+@test "clean-up-preparation tries as many times, as far apart, as it is told to" {
+  touch "${CLUSTER}/api-resources-fails"
+  export CLEAN_UP_API_TRIES=2
+  export CLEAN_UP_API_RETRY_PAUSE=7
+  run clean-up-preparation
+  [ "$status" -eq 57 ]
+  grep -qxF "ERROR: Could not ask the cluster which kinds it serves, tried 2 times - inspect ${CLEANUP}/api-resources.err" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$(<"${K_LOG}")" = "api-resources --no-headers
+api-resources --no-headers" ]
+  [ "$(<"${SLEEPS}")" = "7" ]
+}
+
+# A cluster that answers the first question, and the second only from the ask
+# given on: never, if none is
+second_question_fails_until() {
+  local answers_from="${1:-0}"
+  cat > "${TEST_MOCK_BIN}/k" << MOCK
+#!/usr/bin/env bash
+echo "\$*" >> "\${RUN_BASE_PATH}/work/k-commands.log"
+if [[ "\$*" != *"-o name"* ]]; then
+  cat "\${RUN_BASE_PATH}/work/mock-k-cluster/api-resources"
+  exit 0
+fi
+echo "asked" >> "\${RUN_BASE_PATH}/work/second-question-asks"
+if [[ ${answers_from} -gt 0 && \$(wc -l < "\${RUN_BASE_PATH}/work/second-question-asks") -ge ${answers_from} ]]; then
+  cat "\${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-deletable"
+  exit 0
+fi
+echo "error: the server is currently unable to handle the request" >&2
+exit 1
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/k"
+}
+
+@test "clean-up-preparation tries the second question again too, and says that one took retries" {
+  second_question_fails_until 2
+  run clean-up-preparation
+  [ "$status" -eq 0 ]
+  [ "$(<"${K_LOG}")" = "api-resources --no-headers
+api-resources --verbs=list,delete -o name
+api-resources --verbs=list,delete -o name" ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "INFO: Retries required to get API response: asking the cluster which kinds can be listed and deleted took 2 tries - inspect ${CLEANUP}/api-resources.err" ]
+  grep -qxF "Deployment|apps|deployments.apps|namespaced|true" "${CLEANUP}/all-api-kinds"
+}
+
+@test "clean-up-preparation fails when the cluster cannot be asked which kinds can be listed and deleted" {
+  second_question_fails_until
+  run clean-up-preparation
+  [ "$status" -eq 57 ]
+  grep -qxF "ERROR: Could not ask the cluster which kinds can be listed and deleted, tried 4 times - inspect ${CLEANUP}/api-resources.err" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -qxF "Try 4 of 4, asking the cluster which kinds can be listed and deleted:" "${CLEANUP}/api-resources.err"
+}
+
+@test "clean-up-preparation keeps no record of failed asks when there were none" {
+  run clean-up-preparation
+  [ "$status" -eq 0 ]
+  [ ! -e "${CLEANUP}/api-resources.err" ]
+  [ ! -e "${SLEEPS}" ]
 }
 
 @test "clean-up-preparation fails when there are no manifests" {

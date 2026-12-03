@@ -61,6 +61,7 @@ check_binary awk
 check_binary cut
 check_binary uniq
 check_binary mktemp
+check_binary stty
 check_binary cp
 check_binary mv
 check_binary mkdir

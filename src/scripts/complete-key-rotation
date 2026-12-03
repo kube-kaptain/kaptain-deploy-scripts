@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# Complete a key rotation of a run-platform, by hand, from inside its own pod.
+#
+# A run-platform's secrets are encrypted in its image, and the key that
+# decrypts them is in its own Secret in the cluster, which only its own deploy
+# ever changes. So the first deploy of an image encrypted with a new key cannot
+# work: the pod has the old key mounted, decrypts nothing, fails, and sits in
+# its wait after a failure.
+#
+# Everything needed to put that right is in that pod but the new key. The
+# image's own Secret carries the passphrase as a value like any other,
+# encrypted with the rest. Given the key, this builds the run-platform's own
+# manifests exactly as a deploy would and applies them, new Secret included.
+#
+#   kubectl -n <run-platform> exec -it <pod> -- complete-key-rotation
+#
+# It asks for the key, which is never an argument or in the environment, and
+# shows a star for each character of it as it is typed or pasted. Then:
+#
+#   1. Clears what the failed deploy left of the manifests in work/, and
+#      prepares them afresh: prepare, decrypt with the key entered, the token
+#      name check, assemble, checksum, split. The same steps as a deploy.
+#   2. Checks that the passphrase its own Secret now carries is the key that
+#      was entered. If it is not, a pod started from it would fail the same
+#      way, and nothing is applied.
+#   3. Applies its own set, through reapply-self-if-changed, without asking.
+#      In deployment mode Kubernetes then replaces this pod, and the new one
+#      deploys with the new key. In job mode a new Job is started to do that.
+#
+# An environment needs none of this: its deployer's Secret is in its
+# run-platform's image, and is put right by the run-platform's next deploy.
+# Run-platform images only (ENVIRONMENT_TYPE=meta-env).
+#
+# For a pod whose deploy has ended. It rebuilds the work dirs a deploy in
+# flight would be reading.
+#
+# The key is written to a file of its own for the decryption to read, and the
+# decrypted values to work/, as in any deploy. Neither is removed: both go
+# with the pod.
+#
+# Nothing goes to chat. It is run by hand and says what it does where it is
+# run.
+set -euo pipefail
+
+export NOTIFY_ECHO_ONLY=true
+
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
+  notify-error "Only a run-platform (meta-env) completes a key rotation this way, this is ${ENVIRONMENT_TYPE:-unset}"
+  exit "${EXIT_INTERNAL}"
+fi
+
+base="${RUN_BASE_PATH:-/kd}"
+work="${base}/work"
+self_dir="${work}/self"
+outcome="${work}/self-outcome"
+
+# The key, a star shown for each character as it is typed or pasted, and never
+# the character. The terminal's own echo is held off for the whole of the read,
+# not one character at a time: a paste arrives in pieces, and a piece landing
+# between two reads would otherwise be shown as it is. Backspace takes a
+# character back, Enter ends it.
+key=""
+saved_terminal=""
+printf 'Enter new key: ' >&2
+if [[ -t 0 ]]; then
+  saved_terminal=$(stty -g)
+  trap 'stty "${saved_terminal}"' EXIT
+  stty -echo -icanon min 1 time 0
+fi
+while IFS= read -r -n 1 char; do
+  # Nothing read is the end of the line
+  [[ -n "${char}" ]] || break
+  case "${char}" in
+    $'\r')
+      break
+      ;;
+    $'\x7f' | $'\b')
+      if [[ -n "${key}" ]]; then
+        key="${key%?}"
+        printf '\b \b' >&2
+      fi
+      continue
+      ;;
+  esac
+  key+="${char}"
+  printf '*' >&2
+done
+printf '\n' >&2
+if [[ -n "${saved_terminal}" ]]; then
+  stty "${saved_terminal}"
+  trap - EXIT
+fi
+
+if [[ -z "${key}" ]]; then
+  notify-error "No key entered"
+  exit "${EXIT_KEY_ROTATION_FAILED}"
+fi
+
+# Where the decryption looks for the key, in place of what the pod has mounted
+key_dir="$(mktemp -d)"
+mkdir "${key_dir}/secret"
+(
+  umask 077
+  printf '%s\n' "${key}" > "${key_dir}/secret/environmentPassphrase"
+)
+
+# What a deploy that got as far as these left behind, which the steps below
+# would trip over or mix in
+rm -rf "${work}/manifests" "${work}/decrypted" "${self_dir}" "${work}/seed" "${work}/stages" "${work}/child-role-binding" "${outcome}"
+mkdir -p "${work}/manifests" "${work}/decrypted" "${work}/audit/kubectl"
+
+log "Building our own manifests with the key entered..."
+prepare-manifests
+MOUNT_BASE_PATH="${key_dir}" decrypt-secrets
+# A validator says no with any failing exit, having listed the names itself
+# shellcheck disable=SC2154 # TOKEN_NAME_STYLE set by environment build process
+if ! "${SCRIPT_DIR}/plugins/token-name-validators/${TOKEN_NAME_STYLE}" "${work}/decrypted"; then
+  exit "${EXIT_TOKEN_NAMES_REFUSED}"
+fi
+assemble-secrets
+checksum-secrets
+split-manifests
+
+# The passphrase our own Secret would now hand to the next pod has to be the
+# key that decrypts this image
+own_passphrases=0
+shopt -s globstar nullglob
+for file in "${self_dir}"/**/*.yaml; do
+  [[ "$(yq '.kind == "Secret" and ((.stringData // {}) | has("environmentPassphrase"))' "${file}")" == "true" ]] || continue
+  own_passphrases=$((own_passphrases + 1))
+  if [[ "$(yq '.stringData.environmentPassphrase' "${file}")" != "${key}" ]]; then
+    # shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build
+    notify-error "The environmentPassphrase this image gives its own Secret (${ENVIRONMENT}/${file#"${self_dir}"/}) is not the key entered, so a pod started from it would fail to decrypt the same way - nothing applied"
+    exit "${EXIT_KEY_ROTATION_FAILED}"
+  fi
+done
+shopt -u globstar nullglob
+
+if [[ ${own_passphrases} -eq 0 ]]; then
+  notify-error "No Secret in our own manifests carries environmentPassphrase, so a pod started from them would have no key - nothing applied"
+  exit "${EXIT_KEY_ROTATION_FAILED}"
+fi
+
+# Compare with the cluster, apply, and see to what runs us: all as a deploy
+# does it for itself, and it says what it does
+reapply-self-if-changed
+
+case "$(<"${outcome}")" in
+  stand-down)
+    log "Our own manifests are applied. Kubernetes replaces this pod, and the new one deploys with the new key."
+    ;;
+  handed-over)
+    log "Our own manifests are applied, and the new Job deploys with the new key. This pod is done with."
+    ;;
+  continue)
+    log "Nothing that runs this pod changed, so nothing restarts it and no deploy follows. Start one by hand if one is needed."
+    ;;
+  *)
+    # Superseded: a newer version of us is already deploying, and said so
+    ;;
+esac

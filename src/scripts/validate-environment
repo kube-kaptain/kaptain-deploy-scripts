@@ -6,11 +6,14 @@
 # Checks required env vars and runs plugin validators.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 # The environment build passes --notify-echo-only when it runs this against the
 # freshly built image, where no chat provider has any credentials mounted.
 if [[ $# -gt 1 ]]; then
   log "At most one argument accepted, got $#"
-  exit 42
+  exit "${EXIT_INTERNAL}"
 elif [[ $# -eq 1 ]]; then
   case "${1:-}" in
     --notify-echo-only)
@@ -18,7 +21,7 @@ elif [[ $# -eq 1 ]]; then
       ;;
     *)
       log "Unknown argument '${1}'"
-      exit 42
+      exit "${EXIT_INTERNAL}"
       ;;
   esac
 fi
@@ -82,6 +85,13 @@ if [[ -z "${TOKEN_NAME_STYLE:-}" ]]; then
   failures=$((failures + 1))
 fi
 
+# Not required: deploy takes it as true when it is not set. When it is set it
+# decides whether a deploy happens at all, so only the two values will do.
+if [[ -n "${DEPLOY_VERSION_FINISHED_REDEPLOY:-}" && "${DEPLOY_VERSION_FINISHED_REDEPLOY}" != "true" && "${DEPLOY_VERSION_FINISHED_REDEPLOY}" != "false" ]]; then
+  notify-error "DEPLOY_VERSION_FINISHED_REDEPLOY must be true or false when it is set, got '${DEPLOY_VERSION_FINISHED_REDEPLOY}'"
+  failures=$((failures + 1))
+fi
+
 # Cannot deploy anything if there are no manifests
 manifests_dir="${RUN_BASE_PATH:-/kd}/manifests"
 if [[ ! -d "${manifests_dir}" ]]; then
@@ -135,8 +145,8 @@ if [[ ${failures} -eq 0 ]]; then
   notify-info "Environment validation passed - continuing"
 elif [[ ${failures} -eq 1 ]]; then
   notify-error "Environment validation failed with 1 error"
-  exit 44
+  exit "${EXIT_STARTUP_CHECKS_FAILED}"
 else
   notify-error "Environment validation failed with ${failures} errors"
-  exit 44
+  exit "${EXIT_STARTUP_CHECKS_FAILED}"
 fi

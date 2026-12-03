@@ -6,6 +6,9 @@
 # Intended for downstream base image builds and pre-deploy checks.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 failures=0
 checked=0
 
@@ -54,6 +57,11 @@ check_binary cmp
 check_binary tr
 check_binary wc
 check_binary sed
+check_binary awk
+check_binary cut
+check_binary uniq
+check_binary mktemp
+check_binary stty
 check_binary cp
 check_binary mv
 check_binary mkdir
@@ -158,5 +166,5 @@ echo ""
 echo "=== Results: ${checked} checked, ${failures} failed ==="
 
 if [[ ${failures} -gt 0 ]]; then
-  exit 1
+  exit "${EXIT_TOOLING_INVALID}"
 fi

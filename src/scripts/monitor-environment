@@ -38,7 +38,7 @@
 # follows MAIN_DEPLOY_JOB_WAIT, which waits unless it is false, and one
 # annotated "true" is waited for whatever that says. Set false in an
 # environment, it silences the bad ones for a while and keeps waiting for a
-# good one, as PREREQUISITE_JOB_WAIT and POSTDEPLOY_JOB_WAIT do for theirs.
+# good one, as PREREQUISITE_JOB_WAIT and POST_DEPLOY_JOB_WAIT do for theirs.
 #
 # Two things cannot get better, and end the wait at once. Exit 63.
 #
@@ -75,6 +75,11 @@
 # Any exit other than 0, 63 or 64 is this script going wrong, not the
 # environment, and deploy says so.
 set -euo pipefail
+
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=src/scripts/lib/poll.bash
@@ -186,13 +191,13 @@ ACTIVE_REPLICASETS='
 for needed in "${long_running}" "${new_jobs}" "${restart_counts}" "${pod_uids}"; do
   if [[ ! -f "${needed}" ]]; then
     notify-error "No baseline to hold the environment to, record-baseline has to run first: ${needed}"
-    exit 1
+    exit "${EXIT_INTERNAL}"
   fi
 done
 
 if [[ ! -f "${main_deploy_began}" ]]; then
   notify-error "No record of when the main deploy began, apply-manifests has to run first: ${main_deploy_began}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 # "pod" or "pods", "is" or "are", "time" or "times", for the number given
@@ -216,7 +221,7 @@ done < "${long_running}"
 if [[ ${#workload_manifests[@]} -gt 0 ]]; then
   if ! declared=$(yq -N "${DECLARED_WORKLOAD}" "${workload_manifests[@]}"); then
     notify-error "Could not read the declared workloads to watch them"
-    exit 1
+    exit "${EXIT_MANIFEST_UNREADABLE}"
   fi
   while IFS='|' read -r kind name app_label name_label; do
     [[ -n "${kind}" ]] || continue
@@ -247,7 +252,7 @@ done < "${new_jobs}"
 if [[ ${#job_manifests[@]} -gt 0 ]]; then
   if ! declared=$(yq -N "${DECLARED_JOB}" "${job_manifests[@]}"); then
     notify-error "Could not read the declared Jobs to watch them"
-    exit 1
+    exit "${EXIT_MANIFEST_UNREADABLE}"
   fi
   while IFS='|' read -r name suspended wait_for; do
     [[ -n "${name}" ]] || continue
@@ -486,7 +491,7 @@ judge() {
 }
 
 # shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment
-notify-info "Starting stability check for '${ENVIRONMENT}' with timeout of ${timeout} seconds"
+notify-info "Starting stability check for '${ENVIRONMENT}' with timeout of $(seconds_said "${timeout}")"
 
 started=$(date -u '+%s')
 deadline=$(( started + timeout ))
@@ -541,18 +546,18 @@ while true; do
     done
     notify-error "${message}"
     rm -f "${error_file}"
-    exit 63
+    exit "${EXIT_ENVIRONMENT_UNRECOVERABLE}"
   fi
 
   if [[ ${now} -ge ${deadline} ]]; then
     notify-once "${purpose}" "Stability check timed out."
-    message="Environment not stable after ${timeout} seconds. Bailing..."
+    message="Environment not stable after $(seconds_said "${timeout}"). Bailing..."
     for line in ${not_stable[@]+"${not_stable[@]}"}; do
       message+=$'\n'"  ${line}"
     done
     notify-error "${message}"
     rm -f "${error_file}"
-    exit 64
+    exit "${EXIT_ENVIRONMENT_NOT_STABLE}"
   fi
 
   # Never past the end of the wait, so giving up comes on time
@@ -565,8 +570,4 @@ done
 rm -f "${error_file}"
 
 took=$(( now - $(<"${main_deploy_began}") ))
-seconds="seconds"
-if [[ ${took} -eq 1 ]]; then
-  seconds="second"
-fi
-notify-once "${purpose}" "Environment declared stable ${took} ${seconds} after main deploy began!"
+notify-once "${purpose}" "Environment declared stable $(seconds_said "${took}") after main deploy began!"

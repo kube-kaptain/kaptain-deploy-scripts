@@ -87,7 +87,7 @@ write_configmap() {
 
 @test "compare-set fails when the set does not exist" {
   run compare-set "${TEST_RUN_BASE}/work/seed/run-gone"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Set to compare does not exist"* ]]
 }
 
@@ -363,7 +363,7 @@ YAML
   write_configmap "${SET}/configmap.yaml"
   cluster_fails get
   run compare-set "${SET}"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 57 ]
   [[ "$output" == *"Could not read the live object for seed/run-omg/configmap.yaml"* ]]
 }
 
@@ -372,7 +372,7 @@ YAML
   cluster_holds "${SET}/configmap.yaml"
   cluster_fails dry-run
   run compare-set "${SET}"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 58 ]
   [[ "$output" == *"The cluster will not let seed/run-omg/configmap.yaml be applied: something else now owns a field it sets."* ]]
   [[ "$output" == *"conflict with \"someone-else\" using apps/v1: .spec.replicas"* ]]
   [[ "$output" == *"take the field back by hand: apply-force ${SET}/configmap.yaml"* ]]
@@ -394,7 +394,7 @@ YAML
   cluster_holds "${SET}/configmap.yaml"
   cluster_fails dry-run-invalid
   run compare-set "${SET}"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 57 ]
   [[ "$output" == *"Could not ask the cluster what seed/run-omg/configmap.yaml would become"* ]]
   [[ "$output" != *"apply-force"* ]]
   grep -q "immutable" "${COMPARE}/configmap.err"

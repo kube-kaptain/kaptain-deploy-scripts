@@ -56,16 +56,16 @@ line_of() {
 
 @test "apply-crds refuses to run on anything but a run-platform" {
   export ENVIRONMENT_TYPE="env"
-  write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
+  write_crd "${CRDS}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
   run apply-crds
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy applies CRDs, this is env"* ]]
   [ ! -f "${K_LOG}" ]
 }
 
 @test "apply-crds dry-runs every CRD, then applies the stage, then asks whether each is Established" {
-  write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
-  write_crd "${CRDS}/app-two/nested/gadget-crd.yaml" gadgets.example.com
+  write_crd "${CRDS}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
+  write_crd "${CRDS}/app-two/nested/customresourcedefinition-gadget.yaml" gadgets.example.com
   run apply-crds
   [ "$status" -eq 0 ]
   local last_dry_run applied first_asked
@@ -81,8 +81,8 @@ line_of() {
 }
 
 @test "apply-crds asks again only about the CRDs that are not Established yet" {
-  write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
-  write_crd "${CRDS}/app-two/gadget-crd.yaml" gadgets.example.com
+  write_crd "${CRDS}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
+  write_crd "${CRDS}/app-two/customresourcedefinition-gadget.yaml" gadgets.example.com
   crd_established_after gadgets.example.com 2
   run apply-crds
   [ "$status" -eq 0 ]
@@ -91,50 +91,50 @@ line_of() {
 }
 
 @test "apply-crds dry-runs and applies under the environment's field manager" {
-  write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
+  write_crd "${CRDS}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
   run apply-crds
   [ "$status" -eq 0 ]
-  grep -qF -- "apply --dry-run=server --server-side --field-manager=kaptain/meta-env/run-platform-test -f ${CRDS}/app-one/widget-crd.yaml" "${K_LOG}"
+  grep -qF -- "apply --dry-run=server --server-side --field-manager=kaptain/meta-env/run-platform-test -f ${CRDS}/app-one/customresourcedefinition-widget.yaml" "${K_LOG}"
   grep -qF -- "apply --server-side --field-manager=kaptain/meta-env/run-platform-test -R -f ${CRDS}" "${K_LOG}"
 }
 
 @test "apply-crds applies none of them when the cluster refuses one" {
-  write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
-  write_crd "${CRDS}/app-two/gadget-crd.yaml" gadgets.example.com
+  write_crd "${CRDS}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
+  write_crd "${CRDS}/app-two/customresourcedefinition-gadget.yaml" gadgets.example.com
   install_mock_k_failing_dry_run
   run apply-crds
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 55 ]
   [[ "$output" == *"CRDs refused by the cluster: 2/2, none applied"* ]]
-  [[ "$output" == *"  - app-one/widget-crd.yaml"* ]]
-  [[ "$output" == *"  - app-two/gadget-crd.yaml"* ]]
+  [[ "$output" == *"  - app-one/customresourcedefinition-widget.yaml"* ]]
+  [[ "$output" == *"  - app-two/customresourcedefinition-gadget.yaml"* ]]
   run grep -- "-R -f" "${K_LOG}"
   [ "$status" -eq 1 ]
 }
 
 @test "apply-crds keeps what the cluster said about each dry-run" {
-  write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
+  write_crd "${CRDS}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
   install_mock_k_failing_dry_run
   run apply-crds
   [ "$status" -ne 0 ]
-  grep -q "validation error" "${TEST_RUN_BASE}/work/audit/validation/stages_crds_app-one_widget-crd.txt"
+  grep -q "validation error" "${TEST_RUN_BASE}/work/audit/validation/stages_crds_app-one_customresourcedefinition-widget.txt"
 }
 
 @test "apply-crds fails when the apply fails" {
-  write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
+  write_crd "${CRDS}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
   cluster_fails apply
   run apply-crds
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Applying CRDs failed"* ]]
 }
 
 @test "apply-crds fails when the wait runs out, naming only the CRDs still not Established" {
   export CRD_ESTABLISHED_WAIT="0"
-  write_crd "${CRDS}/app-one/widget-crd.yaml" widgets.example.com
-  write_crd "${CRDS}/app-two/gadget-crd.yaml" gadgets.example.com
+  write_crd "${CRDS}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
+  write_crd "${CRDS}/app-two/customresourcedefinition-gadget.yaml" gadgets.example.com
   crd_established_after gadgets.example.com 99
   run apply-crds
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"CRDs applied but not Established within 0s: 1/2"* ]]
+  [ "$status" -eq 59 ]
+  [[ "$output" == *"CRDs applied but not Established within 0 seconds: 1/2"* ]]
   [[ "$output" == *"  - gadgets.example.com"* ]]
   [[ "$output" != *"  - widgets.example.com"* ]]
 }

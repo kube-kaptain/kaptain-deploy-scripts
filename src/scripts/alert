@@ -9,10 +9,15 @@
 # Use for drift detection, scan failures, and urgent issues.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+
 if [[ $# -eq 0 ]]; then
   echo "Usage: alert <message>" >&2
   echo "Error: message argument required" >&2
-  exit 42
+  exit "${EXIT_INTERNAL}"
 fi
 
 message="$*"
@@ -54,6 +59,6 @@ if [[ "${elapsed}" -ge "${threshold}" ]]; then
   # Fan out directly to notify-warning-* to avoid recursion through dispatcher
   for provider in "${script_dir}"/notify-warning-*; do
     [[ -x "${provider}" ]] || continue
-    "${provider}" "alert took ${elapsed}s (threshold: ${threshold}s)" || true
+    "${provider}" "alert took $(seconds_said "${elapsed}") (threshold: $(seconds_said "${threshold}"))" || true
   done
 fi

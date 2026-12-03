@@ -56,23 +56,84 @@ echo "Resolving shared scripts dependency: ${IMAGE}"
 
 EXTRACTED="${EXTRACT_DIR}/scripts"
 
-# Subtractive replacement for plugin directories
-rm -rf "src/scripts/plugins/token-name-validators"
-rm -rf "src/scripts/plugins/token-substitution-providers"
-cp -a "${EXTRACTED}/plugins/token-name-validators" "src/scripts/plugins/"
-cp -a "${EXTRACTED}/plugins/token-substitution-providers" "src/scripts/plugins/"
+# Everything in the image is taken. A script is in shared because both the
+# build and these deploy scripts use it, so there is nothing to choose between.
+#
+# Which files here came from it is kept in a committed list, one path per line
+# under src/scripts. lib/ and util/ hold files of our own beside the shared
+# ones, so a dir cannot simply be replaced: the list is what lets a file that a
+# later version drops be removed here too.
+FILES_FILE="src/state/KaptainSharedScriptsFiles"
 
-# File replacement for individual shared files
-cp "${EXTRACTED}/lib/token-format.bash" "src/scripts/lib/"
-cp "${EXTRACTED}/lib/prepare-token-name-and-value.bash" "src/scripts/lib/"
-cp "${EXTRACTED}/util/substitute-tokens-from-dir" "src/scripts/util/"
+# A path from either list is only ever used under src/scripts
+refuse_unsafe_path() {
+  case "$1" in
+    /* | ../* | */../* | */..)
+      echo "ERROR: refusing a shared file path that leaves src/scripts: $1" >&2
+      exit 1
+      ;;
+  esac
+}
 
-echo "Shared scripts written. Verifying against committed files..."
+# Out with what the last version brought
+removed=0
+if [[ -f "${FILES_FILE}" ]]; then
+  while IFS= read -r shared_file; do
+    [[ -n "${shared_file}" ]] || continue
+    refuse_unsafe_path "${shared_file}"
+    if [[ -f "src/scripts/${shared_file}" && ! -f "${EXTRACTED}/${shared_file}" ]]; then
+      echo "  No longer in the image, removing: ${shared_file}"
+      removed=$((removed + 1))
+    fi
+    rm -f "src/scripts/${shared_file}"
+  done < "${FILES_FILE}"
+fi
+
+# In with everything this one has, modes as they are in the image
+mkdir -p "$(dirname "${FILES_FILE}")"
+(cd "${EXTRACTED}" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "${FILES_FILE}"
+taken=0
+while IFS= read -r shared_file; do
+  refuse_unsafe_path "${shared_file}"
+  mkdir -p "$(dirname "src/scripts/${shared_file}")"
+  cp -p "${EXTRACTED}/${shared_file}" "src/scripts/${shared_file}"
+  taken=$((taken + 1))
+done < "${FILES_FILE}"
+
+if [[ ${taken} -eq 0 ]]; then
+  echo "ERROR: ${IMAGE} holds no scripts at all" >&2
+  exit 1
+fi
+
+echo "Shared scripts written: ${taken} taken, ${removed} removed. Verifying against committed files..."
 
 if ! git diff --quiet; then
   echo "ERROR: The following files differ after dependency resolution:"
   echo ""
   git diff --name-only
+  echo ""
+  echo "ERROR: In repo shared scripts do not match those from ${IMAGE}"
+  echo "  Run .github/bin/resolve-shared-scripts-dependency.bash locally and review/commit the changes."
+  exit 1
+fi
+
+# git diff says nothing of a file git has never been told about, and a build
+# would package one new in the image without it ever being committed here
+unknown=""
+while IFS= read -r shared_file; do
+  if ! git ls-files --error-unmatch -- "src/scripts/${shared_file}" > /dev/null 2>&1; then
+    unknown="${unknown}src/scripts/${shared_file}
+"
+  fi
+done < "${FILES_FILE}"
+if ! git ls-files --error-unmatch -- "${FILES_FILE}" > /dev/null 2>&1; then
+  unknown="${unknown}${FILES_FILE}
+"
+fi
+if [[ -n "${unknown}" ]]; then
+  echo "ERROR: The following files are new after dependency resolution and not added:"
+  echo ""
+  printf '%s' "${unknown}"
   echo ""
   echo "ERROR: In repo shared scripts do not match those from ${IMAGE}"
   echo "  Run .github/bin/resolve-shared-scripts-dependency.bash locally and review/commit the changes."

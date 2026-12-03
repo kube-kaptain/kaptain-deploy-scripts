@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# Record in the cluster what this deploy is doing and how the last one ended:
+# one ConfigMap in the environment's own namespace, <environment>-deploy-state.
+# It is what someone looking from outside, or a run-platform waiting for a
+# child, has to go by. A deploy reads it back in one place only, claim-deploy,
+# which is also what says that a deploy has started: whether another deploy is
+# in flight, and whether this version has already finished.
+#
+#   record-deploy-state phase <phase> [lock]
+#   record-deploy-state failed <phase> <exit code>
+#   record-deploy-state interrupted
+#   record-deploy-state finished <phase>
+#
+# What is happening now:
+#
+#   version        the version being deployed
+#   state          deploying, stable, failed, or interrupted (stopped on a
+#                  SIGTERM, a newer deploy taking over)
+#   phase          the phase it is in, or was last seen in. A pod killed
+#                  outright cannot say it failed, so this is then the only
+#                  trace of how far it got.
+#   lock           the lock that phase is in, by name. Not there outside one.
+#                  Written with the phase, in the one write, so the two never
+#                  disagree.
+#   holder         the pod doing the deploying, while one is. claim-deploy
+#                  writes it, and it goes when the deploy ends, however it ends.
+#   started        when this deploy began
+#   updated        when this was last written
+#   failed-phase   the phase that failed, after a failure
+#   exit-code      and what it exited with
+#
+# The last full run that finished, which is one that was stable, cleaned up
+# and had its postdeploy jobs done:
+#
+#   finished-version
+#   finished-at
+#
+# Those two are written by "finished" and by nothing else. "finished" is the
+# whole end in one write, the last phase included, so the state never reads
+# stable in a phase that is not the end.
+#
+# Every write is a merge patch, which changes only the keys it names, so a
+# deploy that fails cannot disturb the last finished run, and nothing has to
+# be read back first. Times are UTC.
+#
+# The ConfigMap is not declared in any manifest. claim-deploy makes it, the
+# first time, and a write here that finds it gone makes it again the same way.
+# Clean up leaves it alone by name.
+#
+# A deploy must not fail because it could not write this down. Anything that
+# goes wrong here is logged, and the exit is 0 all the same. Only being called
+# wrongly exits otherwise.
+set -euo pipefail
+
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/deploy-state.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/deploy-state.bash"
+
+usage() {
+  echo "Usage: record-deploy-state phase <phase> [lock] | failed <phase> <exit code> | interrupted | finished <phase>" >&2
+  exit "${EXIT_INTERNAL}"
+}
+
+[[ $# -ge 1 ]] || usage
+event="$1"
+
+base="${RUN_BASE_PATH:-/kd}"
+audit_dir="${base}/work/audit"
+audit_log="${audit_dir}/deploy-state.log"
+# shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment
+name="${ENVIRONMENT}-deploy-state"
+now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+
+# The keys this event writes, as the inside of a JSON object. null removes a key.
+case "${event}" in
+  phase)
+    [[ $# -eq 2 || $# -eq 3 ]] || usage
+    lock="null"
+    if [[ -n "${3:-}" ]]; then
+      lock=$(deploy_state_string "$3")
+    fi
+    keys="\"phase\":$(deploy_state_string "$2"),\"lock\":${lock},\"updated\":\"${now}\""
+    ;;
+  failed)
+    [[ $# -eq 3 ]] || usage
+    keys="\"version\":$(deploy_state_string "${VERSION:-}"),\"state\":\"failed\",\"lock\":null,\"holder\":null,\"failed-phase\":$(deploy_state_string "$2"),\"exit-code\":$(deploy_state_string "$3"),\"updated\":\"${now}\""
+    ;;
+  interrupted)
+    [[ $# -eq 1 ]] || usage
+    keys="\"state\":\"interrupted\",\"lock\":null,\"holder\":null,\"updated\":\"${now}\""
+    ;;
+  finished)
+    [[ $# -eq 2 ]] || usage
+    keys="\"state\":\"stable\",\"phase\":$(deploy_state_string "$2"),\"lock\":null,\"holder\":null,\"finished-version\":$(deploy_state_string "${VERSION:-}"),\"finished-at\":\"${now}\",\"updated\":\"${now}\""
+    ;;
+  *)
+    usage
+    ;;
+esac
+patch="{\"data\":{${keys}}}"
+
+mkdir -p "${audit_dir}"
+
+write() {
+  k patch configmap "${name}" --type merge -p "${patch}" >> "${audit_log}" 2>&1
+}
+
+# A ConfigMap that has gone since claim-deploy made it is made again
+if ! write; then
+  if tail -n 1 "${audit_log}" | grep -q "(NotFound)"; then
+    if ! deploy_state_create "${audit_log}" || ! write; then
+      log "Could not record the deploy state (${event}) in ConfigMap ${name}, carrying on - inspect ${audit_log}"
+    fi
+  else
+    log "Could not record the deploy state (${event}) in ConfigMap ${name}, carrying on - inspect ${audit_log}"
+  fi
+fi
+
+exit 0

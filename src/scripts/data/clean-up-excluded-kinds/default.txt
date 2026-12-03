@@ -1,0 +1,25 @@
+# Kinds clean up never looks at, in any environment on this platform.
+#
+# One kind to a line:
+#
+#   <kind>|<api group>|<reason>
+#
+# The API group is empty for the core group. The kind and the group may each
+# be a glob with * and ?, so a whole group can be named at once:
+#
+#   *|cert-manager.io|managed by cert-manager
+#
+# Every *.txt file in this dir is read. To add kinds, put a file of your own
+# beside this one. To change what ships, replace this one.
+#
+# ConfigMap, Secret, Job, Namespace and CustomResourceDefinition are decided by
+# clean up itself and are not accepted here.
+#
+# What one environment wants kept is not for this file: that is
+# cleanUp.additionalResources in the environment's own policy.
+
+Event||only ever generated
+Event|events.k8s.io|only ever generated
+Endpoints||only ever generated
+EndpointSlice|discovery.k8s.io|only ever generated
+Lease|coordination.k8s.io|only ever generated

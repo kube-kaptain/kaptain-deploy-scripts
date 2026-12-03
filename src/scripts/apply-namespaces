@@ -20,9 +20,12 @@
 # Namespaces, and validate-manifests fails any other deploy that holds one.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy applies Namespaces, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 base="${RUN_BASE_PATH:-/kd}"
@@ -60,12 +63,12 @@ if [[ ${#refused[@]} -gt 0 ]]; then
   done
   message+=$'\n'"Inspect ${validation_dir}/stages_namespaces_*.txt"
   notify-error "${message}"
-  exit 1
+  exit "${EXIT_DRY_RUN_REJECTED}"
 fi
 
 if ! apply "${namespaces_dir}" > "${apply_log}" 2>&1; then
   notify-error "Applying Namespaces failed - inspect ${apply_log}"
-  exit 1
+  exit "${EXIT_APPLY_REFUSED}"
 fi
 
 log "Namespaces applied: ${#namespaces[@]}"

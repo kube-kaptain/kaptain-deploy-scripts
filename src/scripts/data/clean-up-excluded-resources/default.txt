@@ -1,0 +1,26 @@
+# Resources clean up never removes, in any environment on this platform, of
+# kinds it otherwise does look at.
+#
+# One to a line:
+#
+#   <kind>|<api group>|<how>|<value>|<reason>
+#
+# The API group is empty for the core group. <how> says what <value> is:
+#
+#   name         the resource's name, or a glob of it with * and ?
+#   type         a Secret's type
+#   label        a label it carries: a key, or key=value
+#   annotation   an annotation it carries: a key
+#
+# Every *.txt file in this dir is read. To add resources, put a file of your
+# own beside this one. To change what ships, replace this one.
+#
+# A whole kind that is never to be looked at belongs in
+# clean-up-excluded-kinds. What one environment wants kept is not for either:
+# that is cleanUp.additionalResources in the environment's own policy.
+
+ServiceAccount||name|default|every namespace has one
+ConfigMap||name|kube-root-ca.crt|put in every namespace by the cluster
+Secret||type|kubernetes.io/service-account-token|a service account's token
+Secret||annotation|cert-manager.io/certificate-name|issued by cert-manager
+ConfigMap||name|*-deploy-state|written by the deploy itself as it runs, to record its state

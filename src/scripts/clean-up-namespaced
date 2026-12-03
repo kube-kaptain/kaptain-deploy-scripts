@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# Clean up our own namespace: remove what is in it and not declared.
+#
+# The namespace is ours. Whatever is live in it and not declared is a
+# candidate, whoever put it there: what an earlier deploy applied and this one
+# no longer declares, and what somebody slipped in by hand. This is what lets a
+# resource be renamed, the old one going once the new one is up.
+#
+# It goes by what clean-up-preparation laid out in work/cleanup: the kinds in
+# eligible-namespaced are the only ones asked for, in one call, and
+# declared-namespaced is what stays. A resource is its kind, API group and name.
+#
+# Left alone as well:
+#
+#   - anything with an owner reference: something else made it and will remove
+#     it
+#   - anything a file of resources clean up never removes names (see
+#     lib/clean-up.bash), such as the default ServiceAccount
+#   - anything our policy lists in cleanUp.additionalResources: a kind, with a
+#     name (which may be a glob with * and ?) or a label selector
+#   - a PersistentVolumeClaim, unless the volume behind it has reclaim policy
+#     Retain. With Delete, removing the claim destroys the data. One with no
+#     volume, or whose volume cannot be read, is left alone too, and said to be.
+#
+# The policy is cleanUp.policy in work/cleanup/cleanup-policy.yaml, which the
+# build ships and validate-container extracts. dryrun, the default, says what
+# would go and removes nothing. enabled removes it.
+#
+#   Clean up would remove (dry run):
+#     Deployment old-api
+#     Service old-api
+#   Left alone, removing it could destroy its data:
+#     PersistentVolumeClaim data-old-db-0
+#
+#   Clean up removed:
+#     Deployment old-api
+#     Service old-api
+#
+# Nothing to remove and nothing left alone is nothing said. Every delete is
+# tried, each given CLEAN_UP_DELETE_TIMEOUT seconds to finish, and if any fails
+# the step fails with what was and was not removed: that needs someone to
+# look. Exit 65.
+#
+# Everything left alone that was not declared is listed on the console, each
+# with why, in one message: what something else owns as well as what a rule
+# kept. It is never sent to chat.
+#
+# Its working is kept in work/cleanup/namespaced: live (everything it was
+# told is there), left-alone (that same list) and candidates.
+set -euo pipefail
+
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=src/scripts/lib/clean-up.bash
+source "${SCRIPT_DIR}/lib/clean-up.bash"
+
+base="${RUN_BASE_PATH:-/kd}"
+cleanup_dir="${base}/work/cleanup"
+policy_file="${cleanup_dir}/cleanup-policy.yaml"
+eligible="${cleanup_dir}/eligible-namespaced"
+declared_file="${cleanup_dir}/declared-namespaced"
+work_dir="${cleanup_dir}/namespaced"
+live_file="${work_dir}/live"
+left_alone_file="${work_dir}/left-alone"
+candidates_file="${work_dir}/candidates"
+
+# How long one delete may take, finalizers and all, in seconds
+delete_timeout="${CLEAN_UP_DELETE_TIMEOUT:-120}"
+
+newline=$'\n'
+
+# A matcher from cleanUp.additionalResources, as
+# <kind>|<name or glob, if it matches by name>|<label=value,... if it matches by labels>
+# shellcheck disable=SC2016 # A yq expression, not shell
+TOLERATED='.spec.main.environment.cleanUp.additionalResources[] | [.kind, .name // "", ((.labelSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(","))] | join("|")'
+
+# A live object, as
+# <kind>|<apiVersion>|<name>|<kind and name of its first owner, if it has one>|<volume it is bound to, for a claim>|<type, for a Secret>|<label=value,...>|<annotation key,...>
+# shellcheck disable=SC2016 # A yq expression, not shell
+LIVE='.items[] | [.kind, .apiVersion, .metadata.name, ([.metadata.ownerReferences[] | .kind + " " + .name] | .[0] // ""), .spec.volumeName // "", .type // "", ((.metadata.labels // {}) | to_entries | map(.key + "=" + .value) | join(",")), ((.metadata.annotations // {}) | keys | join(","))] | join("|")'
+
+for needed in "${eligible}" "${declared_file}"; do
+  if [[ ! -f "${needed}" ]]; then
+    notify-error "Clean up has not been prepared, clean-up-preparation has to run first: ${needed}"
+    exit "${EXIT_INTERNAL}"
+  fi
+done
+
+if [[ ! -f "${policy_file}" ]]; then
+  notify-error "No clean up policy to go by, validate-container has to run first: ${policy_file}"
+  exit "${EXIT_INTERNAL}"
+fi
+
+# Nothing is removed unless the policy can be read and says exactly "enabled".
+# A policy that is empty, or says nothing about clean up, reads as dryrun. One
+# that cannot be read at all, or says anything else, stops the step here,
+# before the cluster is asked anything.
+#
+# The value is read as JSON, quotes and all, so that it is compared whole:
+# "enabled " with a space, or with a newline after it, or in a list, is not
+# "enabled".
+# shellcheck disable=SC2016 # A yq expression, not shell
+if ! policy_as_written=$(yq '(.spec.main.environment.cleanUp.policy // "dryrun") | @json' "${policy_file}" 2> "${cleanup_dir}/policy.err"); then
+  notify-error "Could not read the clean up policy, so nothing is removed: ${policy_file}
+$(head -n 3 "${cleanup_dir}/policy.err")"
+  exit "${EXIT_INTERNAL}"
+fi
+case "${policy_as_written}" in
+  '"dryrun"')
+    policy="dryrun"
+    ;;
+  '"enabled"')
+    policy="enabled"
+    ;;
+  *)
+    notify-error "Clean up policy is neither dryrun nor enabled, so nothing is removed: ${policy_as_written}"
+    exit "${EXIT_INTERNAL}"
+    ;;
+esac
+
+if ! tolerated=$(yq -N "${TOLERATED}" "${policy_file}" 2> "${cleanup_dir}/policy.err"); then
+  notify-error "Could not read cleanUp.additionalResources, so nothing is removed: ${policy_file}
+$(head -n 3 "${cleanup_dir}/policy.err")"
+  exit "${EXIT_INTERNAL}"
+fi
+rm -f "${cleanup_dir}/policy.err"
+
+if [[ ! -s "${declared_file}" ]]; then
+  notify-error "Nothing namespaced is declared, so everything in the namespace would be a candidate: refusing to go on"
+  exit "${EXIT_NOTHING_DECLARED}"
+fi
+
+mkdir -p "${work_dir}"
+load_excluded_resources
+
+# Whether our policy says to leave a live object alone: its kind, name and labels
+is_tolerated() {
+  local kind="$1"
+  local name="$2"
+  local labels=",$3,"
+  local matcher_kind pattern wanted label matched
+  while IFS='|' read -r matcher_kind pattern wanted; do
+    [[ "${matcher_kind}" == "${kind}" ]] || continue
+    if [[ -n "${pattern}" ]]; then
+      # shellcheck disable=SC2053 # Unquoted on purpose: the pattern is a glob
+      if [[ "${name}" == ${pattern} ]]; then
+        return 0
+      fi
+      continue
+    fi
+    [[ -n "${wanted}" ]] || continue
+    matched=true
+    while IFS= read -r label; do
+      if [[ "${labels}" != *",${label},"* ]]; then
+        matched=false
+      fi
+    done <<< "${wanted//,/$'\n'}"
+    if [[ "${matched}" == "true" ]]; then
+      return 0
+    fi
+  done <<< "${tolerated}"
+  return 1
+}
+
+# What is declared, and what kubectl calls each eligible kind
+declare -A declared=()
+while IFS='|' read -r kind group name _; do
+  declared["${kind}|${group}|${name}"]=1
+done < "${declared_file}"
+
+declare -A resource_of=()
+resources=""
+while IFS='|' read -r kind group resource _; do
+  resource_of["${kind}|${group}"]="${resource}"
+  resources+="${resources:+,}${resource}"
+done < "${eligible}"
+
+if [[ -z "${resources}" ]]; then
+  log "No namespaced kind is eligible for clean up, nothing to look at"
+  exit 0
+fi
+
+# What is live, of those kinds only
+if ! live=$(k get "${resources}" -o json 2> "${work_dir}/live.err" | yq -p=json -N "${LIVE}"); then
+  notify-error "Could not read what is in the namespace - inspect ${work_dir}/live.err"
+  exit "${EXIT_CLUSTER_UNREADABLE}"
+fi
+rm -f "${work_dir}/live.err"
+printf '%s\n' "${live}" | LC_ALL=C sort > "${live_file}"
+
+# Each candidate as <kind>|<name>|<resource name>, and each thing left alone
+# that was not declared as <kind>|<name>|<why>
+: > "${candidates_file}"
+: > "${left_alone_file}"
+claims_left_alone=()
+while IFS='|' read -r kind api_version name owner volume secret_type labels annotations; do
+  [[ -n "${kind}" ]] || continue
+  group=""
+  if [[ "${api_version}" == */* ]]; then
+    group="${api_version%%/*}"
+  fi
+
+  # Asked for by resource name, so anything else that came back is not ours to judge
+  resource="${resource_of["${kind}|${group}"]:-}"
+  [[ -n "${resource}" ]] || continue
+
+  if [[ -n "${declared["${kind}|${group}|${name}"]:-}" ]]; then
+    continue
+  fi
+  if [[ -n "${owner}" ]]; then
+    printf '%s|%s|owned by %s\n' "${kind}" "${name}" "${owner}" >> "${left_alone_file}"
+    continue
+  fi
+
+  if rule=$(excluded_resource "${kind}" "${group}" "${name}" "${secret_type}" "${labels}" "${annotations}"); then
+    printf '%s|%s|%s (%s)\n' "${kind}" "${name}" "${rule%|*}" "${rule##*|}" >> "${left_alone_file}"
+    continue
+  fi
+  if is_tolerated "${kind}" "${name}" "${labels}"; then
+    printf '%s|%s|listed in cleanUp.additionalResources\n' "${kind}" "${name}" >> "${left_alone_file}"
+    continue
+  fi
+
+  if [[ "${kind}|${group}" == "PersistentVolumeClaim|" ]]; then
+    reclaim=""
+    if [[ -n "${volume}" ]]; then
+      reclaim=$(k get persistentvolume "${volume}" -o json 2> /dev/null | yq -p=json '.spec.persistentVolumeReclaimPolicy // ""') || reclaim=""
+    fi
+    if [[ "${reclaim}" != "Retain" ]]; then
+      printf '%s|%s|removing it could destroy its data: volume %s, reclaim policy %s\n' "${kind}" "${name}" "${volume:-none}" "${reclaim:-not known}" >> "${left_alone_file}"
+      claims_left_alone+=("${kind} ${name}")
+      continue
+    fi
+  fi
+
+  printf '%s|%s|%s\n' "${kind}" "${name}" "${resource}" >> "${candidates_file}"
+done < "${live_file}"
+
+LC_ALL=C sort -o "${candidates_file}" "${candidates_file}"
+LC_ALL=C sort -o "${left_alone_file}" "${left_alone_file}"
+
+# On the console only: everything left alone that was not declared, and why
+if [[ -s "${left_alone_file}" ]]; then
+  message="Clean up left alone in the namespace: $(wc -l < "${left_alone_file}" | tr -d ' ')"
+  while IFS='|' read -r kind name why; do
+    message+="${newline}  ${kind} ${name}: ${why}"
+  done < "${left_alone_file}"
+  log "${message}"
+fi
+
+# The claims left alone, as the last part of whichever message goes out
+left_alone_lines=""
+if [[ ${#claims_left_alone[@]} -gt 0 ]]; then
+  left_alone_lines="Left alone, removing it could destroy its data:"
+  for entry in "${claims_left_alone[@]}"; do
+    left_alone_lines+=$'\n'"  ${entry}"
+  done
+fi
+
+if [[ ! -s "${candidates_file}" ]]; then
+  log "Clean up found nothing to remove in the namespace (policy ${policy})"
+  if [[ -n "${left_alone_lines}" ]]; then
+    notify-info "${left_alone_lines}"
+  fi
+  exit 0
+fi
+
+if [[ "${policy}" == "dryrun" ]]; then
+  message="Clean up would remove (dry run):"
+  while IFS='|' read -r kind name _; do
+    message+=$'\n'"  ${kind} ${name}"
+  done < "${candidates_file}"
+  notify-info "${message}${left_alone_lines:+${newline}${left_alone_lines}}"
+  exit 0
+fi
+
+removed=()
+failed=()
+while IFS='|' read -r kind name resource; do
+  if k delete "${resource}" "${name}" --timeout="${delete_timeout}s" >> "${work_dir}/delete.log" 2>&1 < /dev/null; then
+    removed+=("${kind} ${name}")
+  else
+    failed+=("${kind} ${name}")
+  fi
+done < "${candidates_file}"
+
+message=""
+if [[ ${#removed[@]} -gt 0 ]]; then
+  message="Clean up removed:"
+  for entry in "${removed[@]}"; do
+    message+=$'\n'"  ${entry}"
+  done
+fi
+if [[ -n "${left_alone_lines}" ]]; then
+  message+="${message:+${newline}}${left_alone_lines}"
+fi
+if [[ -n "${message}" ]]; then
+  notify-info "${message}"
+fi
+
+if [[ ${#failed[@]} -gt 0 ]]; then
+  message="Clean up could not remove:"
+  for entry in "${failed[@]}"; do
+    message+=$'\n'"  ${entry}"
+  done
+  message+=$'\n'"Inspect ${work_dir}/delete.log"
+  notify-error "${message}"
+  exit "${EXIT_CLEAN_UP_FAILED}"
+fi

@@ -3,7 +3,8 @@
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
 # Tests for the apply and apply-force entry points.
-# Both take one file or one directory and hand it to k, nothing else.
+# Both take one file or one directory and hand it to k. apply also hands on
+# whatever kubectl arguments follow the path.
 
 load test_helper
 
@@ -32,6 +33,18 @@ teardown() {
   run apply "${TEST_RUN_BASE}/manifests"
   [ "$status" -eq 0 ]
   grep -q "apply --server-side --field-manager=kaptain/env/test-env -R -f ${TEST_RUN_BASE}/manifests" "${K_LOG}"
+}
+
+@test "apply hands anything after the path on to kubectl as it is" {
+  run apply "${MANIFEST}" -o json
+  [ "$status" -eq 0 ]
+  grep -qx "apply --server-side --field-manager=kaptain/env/test-env -R -f ${MANIFEST} -o json" "${K_LOG}"
+}
+
+@test "apply with only a path hands kubectl nothing more" {
+  run apply "${MANIFEST}"
+  [ "$status" -eq 0 ]
+  grep -qx "apply --server-side --field-manager=kaptain/env/test-env -R -f ${MANIFEST}" "${K_LOG}"
 }
 
 @test "apply never forces conflicts" {

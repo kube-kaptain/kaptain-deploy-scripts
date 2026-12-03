@@ -6,10 +6,15 @@
 # Built-in: notify-warning-echo. Optional: notify-warning-slack, etc.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+
 if [[ $# -eq 0 ]]; then
   echo "Usage: notify-warning <message>" >&2
   echo "Error: message argument required" >&2
-  exit 42
+  exit "${EXIT_INTERNAL}"
 fi
 
 message="$*"
@@ -48,5 +53,5 @@ done
 # Check if notifications took too long - log to stderr only to avoid recursion
 elapsed=$(( $(date +%s) - start_time ))
 if [[ "${elapsed}" -ge "${threshold}" ]]; then
-  echo "WARNING: notify-warning took ${elapsed}s (threshold: ${threshold}s)" >&2
+  echo "WARNING: notify-warning took $(seconds_said "${elapsed}") (threshold: $(seconds_said "${threshold}"))" >&2
 fi

@@ -44,6 +44,7 @@ install_mock_k() {
   serve_discovery /apis/apps/v1 Deployment StatefulSet DaemonSet
   serve_discovery /apis/batch/v1 Job CronJob
   serve_discovery /apis/apiextensions.k8s.io/v1 CustomResourceDefinition
+  serve_api_resources
 
   cat > "${TEST_MOCK_BIN}/k-standard" << 'MOCK'
 #!/usr/bin/env bash
@@ -180,6 +181,138 @@ if [[ "$*" == "get deployments,statefulsets,daemonsets,jobs,pods -o json" ]]; th
   exit 0
 fi
 
+# api-resources: what clean-up-preparation asks. Every kind the cluster
+# serves, as kubectl lists them, and with --verbs=list,delete -o name the names
+# of those that can be listed and deleted. Both are what serve_api_resources
+# and also_serves have written. With api-resources-fails there it fails: every
+# time if that file is empty, or for as many more asks as the number in it.
+if [[ "$1" == "api-resources" ]]; then
+  api_resources_fails="${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-fails"
+  if [[ -f "${api_resources_fails}" ]]; then
+    fails_left="$(<"${api_resources_fails}")"
+    if [[ -z "${fails_left}" || "${fails_left}" -gt 0 ]]; then
+      if [[ -n "${fails_left}" ]]; then
+        echo "$(( fails_left - 1 ))" > "${api_resources_fails}"
+      fi
+      echo "error: unable to retrieve the complete list of server APIs" >&2
+      exit 1
+    fi
+  fi
+  if [[ "$*" == *"-o name"* ]]; then
+    cat "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-deletable"
+  else
+    cat "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources"
+  fi
+  exit 0
+fi
+
+# get <kind>,<kind>,... -o json: everything in the namespace, which is what a
+# test put in mock-k-cluster/namespace, one JSON object to a file. What
+# clean-up-namespaced asks; the stability check's own ask is answered above.
+if [[ "$1" == "get" && "$2" == *","* && "$3 $4" == "-o json" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/namespace-fails" ]]; then
+    echo "Error from server (Forbidden): cannot list resource in the namespace" >&2
+    exit 1
+  fi
+  printf '{"apiVersion":"v1","kind":"List","items":['
+  separator=""
+  for live_file in "${RUN_BASE_PATH}/work/mock-k-cluster/namespace"/*; do
+    [[ -f "${live_file}" ]] || continue
+    printf '%s%s' "${separator}" "$(<"${live_file}")"
+    separator=","
+  done
+  printf ']}\n'
+  exit 0
+fi
+
+# get persistentvolume <name> -o json: a volume a test put in
+# mock-k-cluster/volumes, or NotFound
+if [[ "$1" == "get" && "$2" == "persistentvolume" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/volumes/$3" ]]; then
+    cat "${RUN_BASE_PATH}/work/mock-k-cluster/volumes/$3"
+    exit 0
+  fi
+  echo "Error from server (NotFound): persistentvolumes \"$3\" not found" >&2
+  exit 1
+fi
+
+# delete <resource> <name>: works, unless a test said that name will not go
+if [[ "$1" == "delete" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/delete-fails/$3" ]]; then
+    echo "error: timed out waiting for the condition on $2/$3" >&2
+    exit 1
+  fi
+  echo "$2 \"$3\" deleted"
+  exit 0
+fi
+
+# The deploy state ConfigMap, which claim-deploy reads and writes and
+# record-deploy-state writes. It is in the fake cluster when a test put a
+# document there with deploy_state_holds, when its manifest
+# configmap-deploy-state.yaml has been applied, or when a test said it already
+# was by putting configmaps/<name> in the cluster.
+deploy_state_documents="${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents"
+deploy_state_is_there() {
+  [[ -f "${deploy_state_documents}/$1" ]] \
+    || [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/configmaps/$1" ]] \
+    || ls "${RUN_BASE_PATH}/work/mock-k-cluster/"*_configmap-deploy-state.yaml > /dev/null 2>&1
+}
+
+# get configmap <name> -o json: the document a test put there, an empty one
+# when it is there with nothing said of what it holds, or NotFound. Forbidden
+# when a test said gets fail. A test can have the document change after it has
+# been read a number of times, with deploy_state_then.
+if [[ "$1" == "get" && "$2" == "configmap" && "$*" == *"-o json"* ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/get-fails" ]]; then
+    echo "Error from server (Forbidden): configmaps \"$3\" is forbidden" >&2
+    exit 1
+  fi
+  if [[ -f "${deploy_state_documents}/$3.reads-left" ]]; then
+    reads_left=$(<"${deploy_state_documents}/$3.reads-left")
+    if [[ "${reads_left}" -gt 0 ]]; then
+      echo "$((reads_left - 1))" > "${deploy_state_documents}/$3.reads-left"
+    else
+      mv "${deploy_state_documents}/$3.then" "${deploy_state_documents}/$3"
+      rm "${deploy_state_documents}/$3.reads-left"
+    fi
+  fi
+  if [[ -f "${deploy_state_documents}/$3" ]]; then
+    cat "${deploy_state_documents}/$3"
+    exit 0
+  fi
+  if deploy_state_is_there "$3"; then
+    echo "{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"$3\",\"resourceVersion\":\"1\"}}"
+    exit 0
+  fi
+  echo "Error from server (NotFound): configmaps \"$3\" not found" >&2
+  exit 1
+fi
+
+# patch configmap <name>: NotFound until the ConfigMap is there, then it works.
+# Forbidden when a test said patches fail. A patch that carries a
+# resourceVersion is refused as a real API server refuses a stale one, for as
+# many times as a test said with deploy_state_claim_is_refused.
+if [[ "$1" == "patch" && "$2" == "configmap" ]]; then
+  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/patch-fails" ]]; then
+    echo "Error from server (Forbidden): configmaps \"$3\" is forbidden" >&2
+    exit 1
+  fi
+  if ! deploy_state_is_there "$3"; then
+    echo "Error from server (NotFound): configmaps \"$3\" not found" >&2
+    exit 1
+  fi
+  if [[ "$*" == *'"resourceVersion"'* && -f "${RUN_BASE_PATH}/work/mock-k-cluster/patch-conflicts" ]]; then
+    conflicts_left=$(<"${RUN_BASE_PATH}/work/mock-k-cluster/patch-conflicts")
+    if [[ "${conflicts_left}" -gt 0 ]]; then
+      echo "$((conflicts_left - 1))" > "${RUN_BASE_PATH}/work/mock-k-cluster/patch-conflicts"
+      echo "Error from server (Conflict): Operation cannot be fulfilled on configmaps \"$3\": the object has been modified; please apply your changes to the latest version and try again" >&2
+      exit 1
+    fi
+  fi
+  echo "configmap/$3 patched"
+  exit 0
+fi
+
 # Return empty for jsonpath queries (oci-images)
 if [[ "$*" == *"-o jsonpath"* ]] || [[ "$*" == *"-o go-template"* ]]; then
   exit 0
@@ -199,6 +332,21 @@ for argument in "$@"; do
   previous="${argument}"
 done
 held="${cluster}/${manifest//\//_}"
+
+# get -f <manifest> -o json: the live object as JSON, at resourceVersion 7, or
+# NotFound
+if [[ "$1" == "get" && "$*" == *"-o json"* && -n "${manifest}" ]]; then
+  if [[ -f "${cluster}/get-fails" ]]; then
+    echo "Error from server (Forbidden): mocks is forbidden" >&2
+    exit 1
+  fi
+  if [[ -f "${held}" ]]; then
+    yq -o=json '.metadata.resourceVersion = "7"' "${held}"
+    exit 0
+  fi
+  echo "Error from server (NotFound): mocks \"$(basename "${manifest}")\" not found" >&2
+  exit 1
+fi
 
 # get -f <manifest> -o yaml or -o name: the live object, or NotFound
 if [[ "$1" == "get" && ("$*" == *"-o yaml"* || "$*" == *"-o name"*) && -n "${manifest}" ]]; then
@@ -256,7 +404,9 @@ if [[ "$1" == "apply" && "$*" == *"--dry-run=server"* && "$*" == *"-o yaml"* ]];
   exit 0
 fi
 
-# A real apply puts every manifest it is given into the cluster
+# A real apply puts every manifest it is given into the cluster, and writes
+# each file it applied to applied-files.log, so a test can tell what an apply
+# of a dir did and did not take in
 if [[ "$1" == "apply" && "$*" != *"--dry-run"* && -n "${manifest}" ]]; then
   if [[ -f "${cluster}/apply-fails" ]]; then
     echo "Apply failed with 1 conflict: conflict with \"someone-else\"" >&2
@@ -266,9 +416,32 @@ if [[ "$1" == "apply" && "$*" != *"--dry-run"* && -n "${manifest}" ]]; then
   if [[ -d "${manifest}" ]]; then
     while IFS= read -r applied; do
       cp "${applied}" "${cluster}/${applied//\//_}"
-    done < <(find "${manifest}" -type f -name '*.yaml')
+      echo "${applied}" >> "${cluster}/applied-files.log"
+    done < <(find "${manifest}" -type f -name '*.yaml' | LC_ALL=C sort)
   elif [[ -f "${manifest}" ]]; then
-    cp "${manifest}" "${held}"
+    # One that carries a resourceVersion is conditional on it. It is refused
+    # as a real API server refuses a stale one for as many times as a test
+    # said with cluster_refuses_stale_apply, and each refusal is when whatever
+    # wrote to the object in between shows: cluster_holds_after_refusal
+    at_version=$(yq '.metadata.resourceVersion // ""' "${manifest}")
+    if [[ -n "${at_version}" && -f "${cluster}/apply-stale" ]]; then
+      stale_left=$(<"${cluster}/apply-stale")
+      if [[ "${stale_left}" -gt 0 ]]; then
+        echo "$((stale_left - 1))" > "${cluster}/apply-stale"
+        if [[ -f "${held}.after-refusal" ]]; then
+          mv "${held}.after-refusal" "${held}"
+        fi
+        echo "error: Operation cannot be fulfilled on mocks \"$(basename "${manifest}")\": the object has been modified; please apply your changes to the latest version and try again" >&2
+        exit 1
+      fi
+    fi
+    yq 'del(.metadata.resourceVersion)' "${manifest}" > "${held}"
+    echo "${manifest}${at_version:+ at version ${at_version}}" >> "${cluster}/applied-files.log"
+    # -o json: the object as it is after the apply
+    if [[ "$*" == *"-o json"* ]]; then
+      yq -o=json '.metadata.resourceVersion = "8"' "${held}"
+      exit 0
+    fi
   fi
 fi
 
@@ -292,6 +465,28 @@ cluster_holds() {
   local document="${2:-$1}"
   mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
   cp "${document}" "$(cluster_path "${manifest}")"
+}
+
+# Have the next applies that carry a resourceVersion refused as stale: so many
+# of them, then they go through
+cluster_refuses_stale_apply() {
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  echo "$1" > "${RUN_BASE_PATH}/work/mock-k-cluster/apply-stale"
+}
+
+# What the cluster holds for a manifest once an apply of it has been refused
+# as stale: the object as whatever wrote to it in between left it
+cluster_holds_after_refusal() {
+  local manifest="$1"
+  local document="$2"
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  cp "${document}" "$(cluster_path "${manifest}").after-refusal"
+}
+
+# Every file the fake cluster was given by a real apply, in order, one a line.
+# One applied on condition of a resourceVersion says so: "<file> at version 7"
+applied_files() {
+  cat "${RUN_BASE_PATH}/work/mock-k-cluster/applied-files.log"
 }
 
 # Say what a dry-run of a manifest answers, when it is not just the manifest:
@@ -439,6 +634,67 @@ fi
 exec "${TEST_MOCK_BIN}/k-standard" "$@"
 MOCK
   chmod +x "${TEST_MOCK_BIN}/k"
+}
+
+# What the cluster answers api-resources with: a fair spread of kinds, as
+# kubectl prints them, short names missing where a kind has none. tokenreviews
+# is the one that cannot be listed and deleted.
+serve_api_resources() {
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  cat > "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources" << 'RESOURCES'
+configmaps                  cm         v1                             true    ConfigMap
+endpoints                   ep         v1                             true    Endpoints
+events                      ev         v1                             true    Event
+namespaces                  ns         v1                             false   Namespace
+nodes                       no         v1                             false   Node
+persistentvolumeclaims      pvc        v1                             true    PersistentVolumeClaim
+persistentvolumes           pv         v1                             false   PersistentVolume
+pods                        po         v1                             true    Pod
+secrets                                v1                             true    Secret
+serviceaccounts             sa         v1                             true    ServiceAccount
+services                    svc        v1                             true    Service
+customresourcedefinitions   crd,crds   apiextensions.k8s.io/v1        false   CustomResourceDefinition
+daemonsets                  ds         apps/v1                        true    DaemonSet
+deployments                 deploy     apps/v1                        true    Deployment
+replicasets                 rs         apps/v1                        true    ReplicaSet
+statefulsets                sts        apps/v1                        true    StatefulSet
+tokenreviews                           authentication.k8s.io/v1       false   TokenReview
+cronjobs                    cj         batch/v1                       true    CronJob
+jobs                                   batch/v1                       true    Job
+leases                                 coordination.k8s.io/v1         true    Lease
+endpointslices                         discovery.k8s.io/v1            true    EndpointSlice
+events                      ev         events.k8s.io/v1               true    Event
+ingresses                   ing        networking.k8s.io/v1           true    Ingress
+clusterrolebindings                    rbac.authorization.k8s.io/v1   false   ClusterRoleBinding
+clusterroles                           rbac.authorization.k8s.io/v1   false   ClusterRole
+rolebindings                           rbac.authorization.k8s.io/v1   true    RoleBinding
+roles                                  rbac.authorization.k8s.io/v1   true    Role
+RESOURCES
+  printf '%s\n' configmaps endpoints events namespaces nodes persistentvolumeclaims persistentvolumes pods secrets \
+    serviceaccounts services customresourcedefinitions.apiextensions.k8s.io daemonsets.apps deployments.apps \
+    replicasets.apps statefulsets.apps cronjobs.batch jobs.batch leases.coordination.k8s.io \
+    endpointslices.discovery.k8s.io events.events.k8s.io ingresses.networking.k8s.io \
+    clusterrolebindings.rbac.authorization.k8s.io clusterroles.rbac.authorization.k8s.io \
+    rolebindings.rbac.authorization.k8s.io roles.rbac.authorization.k8s.io \
+    > "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-deletable"
+}
+
+# One more kind the cluster serves: its resource name, its apiVersion, whether
+# it is namespaced (true or false) and its kind. It can be listed and deleted
+# unless ALSO_SERVED_DELETABLE=false is in front.
+also_serves() {
+  local name="$1"
+  local api_version="$2"
+  local namespaced="$3"
+  local kind="$4"
+  printf '%s   %s   %s   %s\n' "${name}" "${api_version}" "${namespaced}" "${kind}" >> "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources"
+  if [[ "${ALSO_SERVED_DELETABLE:-true}" == "true" ]]; then
+    local group=""
+    if [[ "${api_version}" == */* ]]; then
+      group=".${api_version%%/*}"
+    fi
+    echo "${name}${group}" >> "${RUN_BASE_PATH}/work/mock-k-cluster/api-resources-deletable"
+  fi
 }
 
 # Make a group/version answer discovery with the given kinds. Path is as the
@@ -629,6 +885,111 @@ echo "monitor-environment" >> "\${RUN_BASE_PATH}/work/k-commands.log"
 exit ${exit_code}
 MOCK
   chmod +x "${TEST_MOCK_BIN}/monitor-environment"
+}
+
+# A clean up step (clean-up-preparation, clean-up-namespaced) that does nothing
+# and succeeds, or exits with the code given. It writes its name to the k log,
+# so a test can tell what it came after.
+install_mock_clean_up_step() {
+  local step="$1"
+  local exit_code="${2:-0}"
+  cat > "${TEST_MOCK_BIN}/${step}" << MOCK
+#!/usr/bin/env bash
+echo "${step}" >> "\${RUN_BASE_PATH}/work/k-commands.log"
+exit ${exit_code}
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/${step}"
+}
+
+# Every clean up step deploy calls, each doing nothing and succeeding
+install_mock_clean_up() {
+  install_mock_clean_up_step clean-up-preparation
+  install_mock_clean_up_step clean-up-namespaced
+}
+
+# A deploy state as its ConfigMap reads, as JSON on stdout. Its resourceVersion
+# is always 7.
+#
+#   deploy_state_document <environment> <state> <version> [holder] [finished version] [finished at]
+#
+# The version is the one being or last deployed. A state of deploying wants a
+# holder. The last version to finish is the version itself unless said, and
+# "none" for an environment where nothing has finished yet.
+deploy_state_document() {
+  local environment="$1"
+  local state="$2"
+  local version="$3"
+  local holder="${4:-}"
+  local finished_version="${5:-${version}}"
+  local finished_at="${6:-2026-11-29T10:16:20Z}"
+  local finished=""
+  if [[ "${finished_version}" != "none" ]]; then
+    finished="\"finished-at\":\"${finished_at}\",\"finished-version\":\"${finished_version}\","
+  fi
+  local held=""
+  if [[ -n "${holder}" ]]; then
+    held="\"holder\":\"${holder}\","
+  fi
+  printf '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"%s-deploy-state","resourceVersion":"7"},"data":{%s%s"phase":"Main deploy","state":"%s","version":"%s"}}\n' \
+    "${environment}" "${finished}" "${held}" "${state}" "${version}"
+}
+
+# Put a deploy state in the fake cluster for an environment. Arguments as
+# deploy_state_document.
+deploy_state_holds() {
+  local documents="${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents"
+  mkdir -p "${documents}"
+  deploy_state_document "$@" > "${documents}/$1-deploy-state"
+}
+
+# Have the deploy state in the fake cluster change once it has been read a
+# number of times as it is: what another deploy ending looks like to one that
+# is waiting for it.
+#
+#   deploy_state_then <reads before it changes> <environment> <state> <version> [...]
+deploy_state_then() {
+  local reads="$1"
+  shift
+  local documents="${RUN_BASE_PATH}/work/mock-k-cluster/configmap-documents"
+  mkdir -p "${documents}"
+  deploy_state_document "$@" > "${documents}/$1-deploy-state.then"
+  echo "${reads}" > "${documents}/$1-deploy-state.reads-left"
+}
+
+# Have the next claims of the deploy state refused, as a write that lost to
+# another is: so many of them, then they go through
+deploy_state_claim_is_refused() {
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  echo "$1" > "${RUN_BASE_PATH}/work/mock-k-cluster/patch-conflicts"
+}
+
+# A claim-deploy that claims at once and writes down that it did, as a line
+# "claimed|<phase>" in work/deploy-state-calls.log beside what
+# record-deploy-state was called with. Given a time, it says this version has
+# already finished then, and claims nothing.
+install_mock_claim_deploy() {
+  local finished_at="${1:-}"
+  cat > "${TEST_MOCK_BIN}/claim-deploy" << MOCK
+#!/usr/bin/env bash
+if [[ -n "${finished_at}" ]]; then
+  mkdir -p "\${RUN_BASE_PATH}/work/deploy-state"
+  echo "${finished_at}" > "\${RUN_BASE_PATH}/work/deploy-state/already-finished"
+  exit 0
+fi
+echo "claimed|\$1" >> "\${RUN_BASE_PATH}/work/deploy-state-calls.log"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/claim-deploy"
+}
+
+# A record-deploy-state that writes down how it was called, one call to a line
+# in work/deploy-state-calls.log with a | between its arguments, and touches
+# nothing else
+install_mock_record_deploy_state() {
+  cat > "${TEST_MOCK_BIN}/record-deploy-state" << 'MOCK'
+#!/usr/bin/env bash
+(IFS='|'; echo "$*") >> "${RUN_BASE_PATH}/work/deploy-state-calls.log"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/record-deploy-state"
 }
 
 install_mock_notify_images_changed() {

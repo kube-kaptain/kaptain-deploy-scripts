@@ -30,9 +30,12 @@
 # Run-platform deploys only (ENVIRONMENT_TYPE=meta-env).
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy validates resources delegated to it, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 base="${RUN_BASE_PATH:-/kd}"
@@ -68,7 +71,7 @@ for child_dir in "${on_behalf_dir}"/*; do
 
   if ! kinds=$(yq -N '[filename, .kind // ""] | join("|")' "${manifests[@]}"); then
     notify-error "Could not read the resources ${child} has delegated"
-    exit 1
+    exit "${EXIT_MANIFEST_UNREADABLE}"
   fi
   not_allowed=()
   while IFS='|' read -r manifest kind; do
@@ -96,11 +99,11 @@ if [[ ${#not_yaml[@]} -gt 0 ]]; then
     message+=$'\n'"  - ${entry}"
   done
   notify-error "${message}"
-  exit 51
+  exit "${EXIT_MANIFEST_SET_INVALID}"
 fi
 
 if [[ ${children_refused} -gt 0 ]]; then
-  exit 52
+  exit "${EXIT_RUN_PLATFORM_ONLY_KIND}"
 fi
 
 scanned=0
@@ -129,7 +132,7 @@ if [[ ${#refused[@]} -gt 0 ]]; then
   done
   message+=$'\n'"Inspect ${audit_dir}/on-behalf_*.txt"
   notify-error "${message}"
-  exit 1
+  exit "${EXIT_DRY_RUN_REJECTED}"
 fi
 
 log "Validated ${scanned} delegated cluster-scoped resource(s)"

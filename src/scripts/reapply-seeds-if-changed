@@ -28,14 +28,26 @@
 # CronJob in the set is one of the child's ordinary resources and plays no part
 # in this.
 #
+# Keelson writes to that CronJob too, and starts a Job of its own when it moves
+# the tag. So that its change is never taken for ours, the CronJob is applied
+# by itself and first, on condition that nothing has written to it since it was
+# read, and the rest of the set only once that has gone through. Refused, the
+# child is looked at again from the top, newer tag and compare included, a few
+# times over. lib/reapply.bash has the whole of how and why.
+#
 # A failure stops here, with the remaining children untouched.
 #
 # Run-platform deploys only (ENVIRONMENT_TYPE=meta-env).
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy seeds child environments, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,60 +72,118 @@ deployer_cronjob_file() {
   done
 }
 
-shopt -s globstar nullglob
-for child_dir in "${seed_dir}"/*; do
-  [[ -d "${child_dir}" ]] || continue
-  child=$(basename "${child_dir}")
-  differences="${audit_dir}/compare/seed/${child}/differences"
-  apply_log="${audit_dir}/apply-seed-${child}.log"
+# Look at one child and reapply its set if it differs. Sets look_again when
+# its deployer CronJob was written to by something else between our read of it
+# and our apply, so that it has to be looked at again from the top.
+#
+# Always called as a statement of its own, never as the condition of an if or
+# a loop: there a failing step inside it would no longer stop the script.
+reapply_child() {
+  local child_dir="$1"
+  local child="$2"
+  local differences="${audit_dir}/compare/seed/${child}/differences"
+  local apply_log="${audit_dir}/apply-seed-${child}.log"
+  local applied="${audit_dir}/apply-seed-${child}-cronjob.json"
+  local refused="${audit_dir}/apply-seed-${child}-cronjob.err"
 
   keep-newer-image-tags "${child_dir}"
   compare-set "${child_dir}"
 
   if [[ ! -s "${differences}" ]]; then
     log "The ${child} manifests match its resources"
-    continue
+    return 0
   fi
 
   # What happens next depends on the child. No deployer CronJob: deployment
   # mode. One that is not in the cluster yet: job mode, seeded for the first
   # time, and keelson starts that first deploy. One that is: job mode, and a
   # change to it needs a Job started here.
-  start_job_if_changed=false
+  local deployer
   deployer=$(deployer_cronjob_file "${child_dir}" "${child}")
+  local live=""
+  local consequence
   if [[ -z "${deployer}" ]]; then
     consequence="this will cause a restart of the ${child} environment control pod."
   else
-    before=$(live_workload_template "${deployer}")
-    if [[ -z "${before}" ]]; then
+    if ! live=$(live_object "${deployer}"); then
+      notify-error "Could not read the live CronJob for ${child}, to tell whether reapplying its manifests changes it"
+      exit "${EXIT_CLUSTER_UNREADABLE}"
+    fi
+    if [[ -z "${live}" ]]; then
       consequence="its CronJob is new to the cluster, so keelson will start its first deploy Job."
     else
       consequence="a new deploy Job will be started for ${child} from its updated CronJob."
-      start_job_if_changed=true
     fi
   fi
 
-  notify-info "The ${child} manifests differ from its resources ($(differences_summary "${differences}")). Reapplying in full - ${consequence}"
-
-  if ! apply "${child_dir}" > "${apply_log}" 2>&1; then
-    notify-error "Reapplying the ${child} manifests failed - inspect ${apply_log}"
-    exit 1
+  # Said once for a child, however many times it has to be looked at
+  if [[ "${said_it_differs}" != "true" ]]; then
+    notify-info "The ${child} manifests differ from its resources ($(differences_summary "${differences}")). Reapplying in full - ${consequence}"
+    said_it_differs=true
   fi
 
-  [[ "${start_job_if_changed}" == "true" ]] || continue
+  # Nothing of the child's that keelson could be writing to: the whole set in
+  # one apply
+  if [[ -z "${live}" ]]; then
+    if ! apply "${child_dir}" > "${apply_log}" 2>&1; then
+      notify-error "Reapplying the ${child} manifests failed - inspect ${apply_log}"
+      exit "${EXIT_APPLY_REFUSED}"
+    fi
+    return 0
+  fi
 
-  after=$(live_workload_template "${deployer}")
-  if [[ "${before}" == "${after}" ]]; then
+  # The CronJob first, as it was when we read it or not at all
+  local before
+  before=$(workload_template <<< "${live}")
+  if ! apply_at_version "${deployer}" "$(yq -p=json '.metadata.resourceVersion' <<< "${live}")" "${applied}" "${refused}"; then
+    if [[ "${APPLY_REFUSED_AS_STALE}" == "true" ]]; then
+      look_again=true
+      return 0
+    fi
+    notify-error "Reapplying the ${child} CronJob failed - inspect ${refused}"
+    exit "${EXIT_APPLY_REFUSED}"
+  fi
+
+  if ! apply_all_but "${child_dir}" "${deployer}" "${apply_log}"; then
+    notify-error "Reapplying the ${child} manifests failed - inspect ${apply_log}"
+    exit "${EXIT_APPLY_REFUSED}"
+  fi
+
+  if [[ "${before}" == "$(workload_template < "${applied}")" ]]; then
     notify-info "Reapplied the ${child} manifests. Its CronJob did not change, so no new deploy Job was needed after all."
-    continue
+    return 0
   fi
 
   # The deployer CronJob is named for the child, so that is its name
+  local job
   job="${child}-reapply-$(date -u '+%s')"
   if ! k create job --from="cronjob/${child}" "${job}" >> "${apply_log}" 2>&1; then
     notify-error "Could not start Job ${job} from the ${child} CronJob - inspect ${apply_log}"
-    exit 1
+    exit "${EXIT_APPLY_REFUSED}"
   fi
   log "Started Job ${job} for ${child}"
+}
+
+shopt -s globstar nullglob
+for child_dir in "${seed_dir}"/*; do
+  [[ -d "${child_dir}" ]] || continue
+  child=$(basename "${child_dir}")
+  said_it_differs=false
+
+  try=1
+  while true; do
+    look_again=false
+    reapply_child "${child_dir}" "${child}"
+    [[ "${look_again}" == "true" ]] || break
+
+    if [[ ${try} -ge ${REAPPLY_TRIES} ]]; then
+      notify-error "The ${child} CronJob kept being written to by something else. Tried to apply it ${REAPPLY_TRIES} times and all were refused - inspect ${audit_dir}/apply-seed-${child}-cronjob.err"
+      exit "${EXIT_APPLY_REFUSED}"
+    fi
+    pause=$(reapply_retry_pause "${try}")
+    log "The ${child} CronJob was written to by something else between reading it and applying it, looking again in $(seconds_said "${pause}") (try ${try} of ${REAPPLY_TRIES})"
+    sleep "${pause}"
+    try=$((try + 1))
+  done
 done
 shopt -u globstar nullglob

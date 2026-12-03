@@ -21,9 +21,12 @@
 # Usage: keep-newer-image-tags <set-dir>
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
 if [[ $# -ne 1 ]]; then
   echo "Usage: keep-newer-image-tags <set-dir>" >&2
-  exit 42
+  exit "${EXIT_INTERNAL}"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,21 +40,10 @@ live_dir="${work}/audit/image-tags/${name}"
 
 if [[ ! -d "${set_dir}" ]]; then
   notify-error "Set to keep newer image tags in does not exist: ${set_dir}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 mkdir -p "${live_dir}"
-
-# An image reference without its tag, empty if it has no tag to compare:
-# untagged, or pinned by digest. The tag is what follows the last colon, but
-# only when that colon is in the last path segment, so a registry port is not
-# mistaken for one.
-image_repository() {
-  local image="$1"
-  if [[ "${image}" != *@* && "${image##*/}" == *:* ]]; then
-    printf '%s' "${image%:*}"
-  fi
-}
 
 shopt -s globstar nullglob
 for file in "${set_dir}"/**/*.yaml; do
@@ -74,7 +66,7 @@ for file in "${set_dir}"/**/*.yaml; do
           break
         fi
         notify-error "Could not read the live object for ${name}/${relative} - inspect ${live}.err"
-        exit 1
+        exit "${EXIT_CLUSTER_UNREADABLE}"
       fi
       rm -f "${live}.err"
     fi

@@ -101,7 +101,7 @@ child_brings_role_binding() {
   child_brings_role_binding run-omg
   install_child_role_binding_script run-omg
   run validate-child-role-bindings
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy validates child role bindings, this is env"* ]]
   [ ! -f "${CALLS}" ]
 }
@@ -113,7 +113,7 @@ child_brings_role_binding() {
   child_brings_role_binding run-omg
   install_child_role_binding_script run-omg
   run apply-child-role-bindings
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Only a run-platform (meta-env) deploy applies child role bindings, this is env"* ]]
   [ ! -f "${CALLS}" ]
 }
@@ -159,7 +159,7 @@ child_brings_role_binding() {
   install_child_role_binding_script run-bravo
   child_role_binding_script_refuses run-alpha
   run apply-child-role-bindings
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Applying the run-alpha role binding in its own namespace failed"* ]]
   run grep -- "k-run-bravo-role-binding-only" "${CALLS}"
   [ "$status" -eq 1 ]
@@ -168,6 +168,6 @@ child_brings_role_binding() {
 @test "apply-child-role-bindings fails when the child's script is not in the image" {
   child_brings_role_binding run-omg
   run apply-child-role-bindings
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Applying the run-omg role binding in its own namespace failed"* ]]
 }

@@ -27,9 +27,14 @@
 # CRDs, and validate-manifests fails any other deploy that holds one.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy applies CRDs, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 base="${RUN_BASE_PATH:-/kd}"
@@ -72,12 +77,12 @@ if [[ ${#refused[@]} -gt 0 ]]; then
   done
   message+=$'\n'"Inspect ${validation_dir}/stages_crds_*.txt"
   notify-error "${message}"
-  exit 1
+  exit "${EXIT_DRY_RUN_REJECTED}"
 fi
 
 if ! apply "${crds_dir}" > "${apply_log}" 2>&1; then
   notify-error "Applying CRDs failed - inspect ${apply_log}"
-  exit 1
+  exit "${EXIT_APPLY_REFUSED}"
 fi
 
 pending=()
@@ -102,13 +107,13 @@ while true; do
   fi
 
   if [[ $(date -u '+%s') -ge ${deadline} ]]; then
-    message="CRDs applied but not Established within ${established_wait}s: ${#pending[@]}/${#crds[@]}"
+    message="CRDs applied but not Established within $(seconds_said "${established_wait}"): ${#pending[@]}/${#crds[@]}"
     for crd_name in "${pending[@]}"; do
       message+=$'\n'"  - ${crd_name}"
     done
     message+=$'\n'"Inspect ${apply_log}"
     notify-error "${message}"
-    exit 1
+    exit "${EXIT_CRDS_NOT_ESTABLISHED}"
   fi
 
   sleep "${established_poll}"

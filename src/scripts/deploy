@@ -6,21 +6,49 @@
 # Kubernetes namespace via the namespace-locked k wrapper.
 set -euo pipefail
 
-# Phase tracking and signal handling
-UNINTERRUPTIBLE=false
-SHUTDOWN_REQUESTED=false
-ERROR_EXIT_CODE=0
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+
+# Phases, locks and signal handling.
+#
+# A phase is where the deploy is, by name. It changes as often as there is
+# something new to name, and changing it is never a place the deploy stops.
+#
+# A lock is a run of phases that a SIGTERM may not cut short. One that arrives
+# inside a lock is held, and releasing the lock is the one place it is then
+# honoured. Outside a lock a SIGTERM stops the deploy at once.
 PHASE="Pre-validation"
+# The lock held, by name. Empty outside one.
+LOCK=""
+SHUTDOWN_REQUESTED=false
+# Where the deploy was when the SIGTERM being held came in: phase and lock, as
+# a message names them
+SHUTDOWN_REQUESTED_DURING=""
+ERROR_EXIT_CODE=0
 CHILD_PID=""
 RUN_COMMAND=""
 # Set once a failure has been reported: which phase failed, and when, in
 # seconds since the epoch
 FAILED_PHASE=""
 FAILED_AT=""
+# Set once the deploy has finished its whole run
+DEPLOY_FINISHED=false
+# Set once this deploy has claimed the deploy state, which it does once the
+# environment's name is known good. Nothing is written before that.
+STATE_RECORDED=false
 
 # Job mode sleep durations (seconds) - configurable via environment
 POST_DEPLOY_SLEEP_SUCCESS="${POST_DEPLOY_SLEEP_SUCCESS:-600}"    # 10 minutes
 POST_DEPLOY_SLEEP_FAILURE="${POST_DEPLOY_SLEEP_FAILURE:-86400}"  # 24 hours
+
+# DEPLOY_VERSION_FINISHED_REDEPLOY says whether a version that has already
+# finished deploying is deployed again when its deployer starts once more: a
+# pod restarted or rescheduled, a Job run again. true, which it is unless set,
+# puts the environment back to what is declared, every time. false says it is
+# already done and goes straight to the wait a deploy ends on. claim-deploy
+# reads it, and validate-environment refuses anything but true or false.
 
 # How long a run-platform that has just reapplied its own manifests waits for
 # Kubernetes to replace it before reporting that the replacement never came
@@ -65,7 +93,10 @@ run() {
     kill -0 "${CHILD_PID}" 2>/dev/null || break
   done
   CHILD_PID=""
-  RUN_COMMAND=""
+  # Kept when the command failed: handle_err names it in what it reports
+  if [[ ${rc} -eq 0 ]]; then
+    RUN_COMMAND=""
+  fi
   return ${rc}
 }
 
@@ -80,25 +111,70 @@ phase_named() {
   fi
 }
 
+# Write down in the cluster where the deploy is, in the ConfigMap
+# record-deploy-state keeps. It never fails the deploy: the script logs what
+# goes wrong itself, and anything else is let go here.
+record_state() {
+  if [[ "${STATE_RECORDED}" == "true" ]]; then
+    record-deploy-state "$@" || true
+  fi
+}
+
+# Record that this deploy is stopping on a SIGTERM, unless it has already
+# finished or failed: those are how it ended, and a signal during the wait
+# after either does not change that.
+record_interrupted() {
+  if [[ "${DEPLOY_FINISHED}" != "true" && -z "${FAILED_PHASE}" ]]; then
+    record_state interrupted
+  fi
+}
+
+# Each phase is written to the cluster as it begins, with the lock it is in,
+# so that a pod killed outright leaves how far it got. A lock is always taken
+# or released just before a phase begins, so the one write carries both.
 change_phase() {
+  PHASE="$1"
+  record_state phase "${PHASE}" "${LOCK}"
+}
+
+# Take a lock, by name: from here to unlock a SIGTERM is held
+lock() {
+  if [[ -n "${LOCK}" ]]; then
+    notify-error "Asked for the '$1' lock while still holding the '${LOCK}' lock"
+    return "${EXIT_INTERNAL}"
+  fi
+  LOCK="$1"
+}
+
+# Release the lock, and honour a SIGTERM that came while it was held
+unlock() {
+  if [[ -z "${LOCK}" ]]; then
+    notify-error "Asked to release a lock when none is held"
+    return "${EXIT_INTERNAL}"
+  fi
   if [[ "${SHUTDOWN_REQUESTED}" == "true" ]]; then
-    notify-info "Shutdown requested during $(phase_named) but deferred - now finished and respecting SIGTERM"
+    notify-info "Shutdown requested during ${SHUTDOWN_REQUESTED_DURING} but deferred - now finished and respecting SIGTERM"
     notify-info "Expect a new environment version to complete deployment"
+    record_interrupted
     exit 0
   fi
-  UNINTERRUPTIBLE="$1"
-  PHASE="$2"
+  LOCK=""
 }
 
 handle_term() {
-  if [[ "${UNINTERRUPTIBLE}" == "true" ]]; then
-    notify-info "SIGTERM received during $(phase_named) - deferring until complete"
+  if [[ -n "${LOCK}" ]]; then
+    notify-info "SIGTERM received during $(phase_named) in '${LOCK}' lock - deferring until complete"
+    # The first one is the one that was asked for: a second changes nothing
+    if [[ "${SHUTDOWN_REQUESTED}" != "true" ]]; then
+      SHUTDOWN_REQUESTED_DURING="$(phase_named) in '${LOCK}' lock"
+    fi
     SHUTDOWN_REQUESTED=true
   else
     notify-info "SIGTERM received during $(phase_named) - shutting down"
     if [[ -n "${CHILD_PID}" ]]; then
       kill -9 "${CHILD_PID}" 2>/dev/null || true
     fi
+    record_interrupted
     exit "${ERROR_EXIT_CODE}"
   fi
 }
@@ -110,26 +186,36 @@ handle_int() {
   if [[ -n "${CHILD_PID}" ]]; then
     kill -9 "${CHILD_PID}" 2>/dev/null || true
   fi
-  exit 130
+  record_interrupted
+  exit "${EXIT_INTERRUPTED}"
 }
 trap 'handle_int' INT
 
 handle_err() {
   ERROR_EXIT_CODE=$?
-  UNINTERRUPTIBLE=false
+  # A failure ends whatever lock was held: nothing is left to protect
+  LOCK=""
   local line_no="${BASH_LINENO[0]}"
   local command="${RUN_COMMAND:-${BASH_COMMAND}}"
 
-  local error_type
-  if [[ ${ERROR_EXIT_CODE} -ge 3 && ${ERROR_EXIT_CODE} -le 125 ]]; then
-    error_type="Deployment"
-  else
-    error_type="Unexpected"
-  fi
-
+  # Three different things, told apart by the exit code, which
+  # lib/exit-codes.bash names. A step that found our own side broken exits
+  # with the one code kept for that. A step that decided to fail, having said
+  # why, exits with a code of its own, and that is the deployment failing.
+  # Anything else is a code none of our scripts chose: an error nobody
+  # handled. The first and the last are bugs to report.
   local named
   named=$(phase_named)
-  local message="${error_type} error during ${named}
+  local opening
+  if [[ ${ERROR_EXIT_CODE} -eq ${EXIT_INTERNAL} ]]; then
+    opening="Internal error during ${named}, please report upstream."
+  elif [[ ${ERROR_EXIT_CODE} -ge ${EXIT_DEPLOYMENT_FIRST} && ${ERROR_EXIT_CODE} -le ${EXIT_DEPLOYMENT_LAST} ]]; then
+    opening="Deployment error during ${named}"
+  else
+    opening="Unhandled error during ${named}, please report upstream."
+  fi
+
+  local message="${opening}
   Exit code: ${ERROR_EXIT_CODE}
   Line: ${line_no}
   Command: ${command}
@@ -144,11 +230,11 @@ Check pod logs for more detail or exec in and inspect the audit directory."
   notify-failure "${message}"
 
   # What follows is the wait for someone to look, not the phase that failed,
-  # and a SIGTERM during it has to say so. Set directly: change_phase would
-  # exit 0 on a pending shutdown, and this has to keep the failure's code.
+  # and a SIGTERM during it has to say so
   if [[ -z "${FAILED_PHASE}" ]]; then
     FAILED_PHASE="${PHASE}"
     FAILED_AT=$(date -u '+%s')
+    record_state failed "${FAILED_PHASE}" "${ERROR_EXIT_CODE}"
   fi
   PHASE="Post-failure wait"
 
@@ -163,17 +249,30 @@ Check pod logs for more detail or exec in and inspect the audit directory."
     notify-info "Sleeping forever for inspection..."
     while true; do interruptible_sleep 3600; done
   else
-    notify-info "Sleeping ${POST_DEPLOY_SLEEP_FAILURE}s before exit, to allow for inspection..."
+    notify-info "Sleeping $(seconds_said "${POST_DEPLOY_SLEEP_FAILURE}") before exit, to allow for inspection..."
     interruptible_sleep "${POST_DEPLOY_SLEEP_FAILURE}"
     exit ${ERROR_EXIT_CODE}
   fi
 }
 trap 'handle_err' ERR
 
+# How a deploy that is done ends: kept around for an operator to look at, for
+# good in deployment mode and for a while in job mode
+wait_after_finishing() {
+  # shellcheck disable=SC2154 # DEPLOY_MODE set by environment, validated by validate-environment
+  if [[ "${DEPLOY_MODE}" == "deployment" ]]; then
+    notify-info "Deployment complete - sleeping forever to allow operator access..."
+    while true; do interruptible_sleep 3600; done
+  else
+    notify-info "Deployment complete - sleeping $(seconds_said "${POST_DEPLOY_SLEEP_SUCCESS}") before exit..."
+    interruptible_sleep "${POST_DEPLOY_SLEEP_SUCCESS}"
+  fi
+}
+
 # Fails the deploy through handle_err, so the failure is reported and the pod
 # kept for inspection like any other
 replacement_never_came() {
-  return 60
+  return "${EXIT_NEVER_REPLACED}"
 }
 
 # Fails the deploy the same way, with the exit code of a step whose failing was
@@ -185,8 +284,6 @@ fails_with() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/lib"
 
-# shellcheck source=src/scripts/lib/timestamp.bash
-source "${LIB_DIR}/timestamp.bash"
 # shellcheck source=src/scripts/lib/token-format.bash
 source "${LIB_DIR}/token-format.bash"
 
@@ -207,22 +304,52 @@ if ! validate-tooling; then
   notify-failure "Tooling validation failed, this message may not send.
 
 Use an appropriate base image and build process!"
-  exit 43
+  exit "${EXIT_TOOLING_INVALID}"
 fi
 validate-environment
-validate-container
-
-# Token name and delimiter styles must be set in the image by the build
-if ! validate_token_styles; then
-  notify-failure "Token style validation failed - check TOKEN_NAME_STYLE and TOKEN_DELIMITER_STYLE"
-  exit 45
-fi
 
 # Path setup - RUN_BASE_PATH allows tests to override
 base="${RUN_BASE_PATH:-/kd}"
 work="${base}/work"
 decrypted="${work}/decrypted"
 audit="${work}/audit"
+
+# The environment's name is known good from here, so this deploy claims it:
+# two deploys of one environment never run at once. claim-deploy waits for one
+# already in flight to end, then says in the deploy state that this one has
+# started, with the rest of its own checks still to come. Until it has, the
+# phase is the wait, which no lock holds: told to stop, it stops.
+PHASE="Waiting for another deploy"
+run claim-deploy "Pre-validation"
+PHASE="Pre-validation"
+
+# A version that has already finished deploying is not deployed again when it
+# has been told not to be. claim-deploy finds that out in the same look, and
+# then claims nothing and writes nothing: what is recorded is already the
+# truth.
+if [[ -f "${work}/deploy-state/already-finished" ]]; then
+  notify-info "Version ${VERSION} already finished deploying at $(<"${work}/deploy-state/already-finished") - not deploying again"
+  DEPLOY_FINISHED=true
+  PHASE="Complete"
+  wait_after_finishing
+  exit 0
+fi
+
+STATE_RECORDED=true
+
+validate-container
+# The files naming the kinds clean up never looks at are read once the deploy
+# is live, so they are checked now
+validate-clean-up-exclusions
+
+# Token name and delimiter styles are set in the image by the build, which
+# checks them with this same imported function, so only a bug gets a bad one
+# this far
+if ! validate_token_styles; then
+  notify-error "Token style validation failed - check TOKEN_NAME_STYLE and TOKEN_DELIMITER_STYLE"
+  RUN_COMMAND="validate_token_styles"
+  fails_with "${EXIT_INTERNAL}"
+fi
 
 log "Initialising structure..."
 mkdir -p "${work}/manifests"
@@ -231,35 +358,45 @@ mkdir -p "${audit}"
 mkdir -p "${audit}/kubectl"  # Optimise 'k' process
 find "${work}"
 
-change_phase false "Preparing manifests"
+change_phase "Preparing manifests"
 run prepare-manifests
 
-change_phase false "Processing secrets"
+change_phase "Processing secrets"
 run decrypt-secrets
+# A validator says no with any failing exit, having listed the names itself
 # shellcheck disable=SC2154 # TOKEN_NAME_STYLE set by environment build process
-run "${SCRIPT_DIR}/plugins/token-name-validators/${TOKEN_NAME_STYLE}" "${decrypted}"
+if ! run "${SCRIPT_DIR}/plugins/token-name-validators/${TOKEN_NAME_STYLE}" "${decrypted}"; then
+  RUN_COMMAND="token name validator ${TOKEN_NAME_STYLE}"
+  fails_with "${EXIT_TOKEN_NAMES_REFUSED}"
+fi
 run assemble-secrets
+# Each Secret the build left marked for it is named for what it now holds, and
+# what refers to it follows. Nothing to do when the build named them itself.
+run checksum-secrets
+
 # After the secret work so work/manifests is complete when it is copied out to
-# the dirs each step applies from (stages/deploy, and on a run-platform self
-# and seed/*); before validation because it deletes the seed-and-compare
-# markers, which are not real manifests and would fail it.
+# the dirs each step applies from: the stages, and on a run-platform self and
+# seed/*. Before validation because it deletes the seed-and-compare markers,
+# which are not real manifests and would fail it.
+change_phase "Splitting manifests"
 run split-manifests
 
 # CRDs and Namespaces go in before anything else is even validated. A resource
 # of a custom kind cannot be dry-run until its CRD is in the cluster, and
 # nothing can be dry-run into a namespace that is not there. Each is dry-run
-# and applied as one step, CRDs first, and each is its own uninterruptible
-# phase: a SIGTERM during the CRDs is honoured before the Namespaces start.
-# Only a run-platform brings either.
+# and applied as one step, CRDs first, and the two are one lock: once the CRDs
+# have started, the Namespaces go in too. Only a run-platform brings either.
 # shellcheck disable=SC2154 # ENVIRONMENT_TYPE set by final environment image build, validated by validate-environment
 if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
-  change_phase true "Applying CRDs"
+  lock "Cluster foundations"
+  change_phase "Applying CRDs"
   run apply-crds
-  change_phase true "Applying namespaces"
+  change_phase "Applying namespaces"
   run apply-namespaces
+  unlock
 fi
 
-change_phase false "Validating manifests"
+change_phase "Validating manifests"
 run validate-manifests
 # Two things a run-platform applies that are not in the tree, each validated
 # its own way. A child's role binding in the child's own namespace, which k
@@ -270,28 +407,20 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
   run validate-on-behalf
 fi
 
-# The second part of the split, left until the tree is known to be sound: the
-# Jobs that run before the deploy, with what they need, and the Jobs that run
-# after it each leave the deploy stage for a stage of their own.
-run split-jobs
-
 # What the deploy starts from: the workloads declared, the restart count of
 # each of their pods, which declared Jobs the cluster does not have yet, and
-# the images in use (the "before" list the scan after the deploy is compared
-# with).
-# TODO also record resource types so we can show what changes somehowe
-# After validation, so the manifests it reads are known to be sound, and before
-# anything that runs is applied: only CRDs and Namespaces are in by now, and
-# they restart nothing. Nothing reads it yet.
-change_phase false "Recording the baseline"
+# the OCI images in use.
+change_phase "Recording the baseline"
 run record-baseline
 
 # A run-platform looks at itself before it deploys anything, so that it never
 # does so on stale config or secrets. Only CRDs and Namespaces are in by now,
 # and they use none of it.
 if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
-  change_phase true "Reapplying own manifests if changed"
+  lock "Own manifests"
+  change_phase "Reapplying own manifests if changed"
   run reapply-self-if-changed
+  unlock
 
   case "$(<"${work}/self-outcome")" in
     continue)
@@ -301,78 +430,116 @@ if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
       # is replacing this pod with one that mounts the new config. That pod
       # does the deploy. This one must not, and it must not exit either: the
       # container would restart in the same pod, still on the old config.
-      change_phase false "Waiting to be replaced"
-      notify-info "Waiting up to ${SELF_REPLACEMENT_WAIT} seconds to be replaced by an up-to-date pod from our reapplied manifests"
+      change_phase "Waiting to be replaced"
+      notify-info "Waiting up to $(seconds_said "${SELF_REPLACEMENT_WAIT}") to be replaced by an up-to-date pod from our reapplied manifests"
       interruptible_sleep "${SELF_REPLACEMENT_WAIT}"
-      notify-error "Reapplied our own manifests ${SELF_REPLACEMENT_WAIT}s ago and this pod has not been replaced - the new pod is probably failing to start"
+      notify-error "Reapplied our own manifests $(seconds_said "${SELF_REPLACEMENT_WAIT}") ago and this pod has not been replaced - the new pod is probably failing to start"
       replacement_never_came
       ;;
     handed-over)
-      # Job mode: a new Job, started from the reapplied CronJob, does the deploy
-      change_phase false "Handed over"
+      # Job mode: a new Job, started from the reapplied CronJob, does the
+      # deploy. This one says it has stopped before it goes: the new Job claims
+      # the deploy before it does anything, and would otherwise wait for a pod
+      # that has already gone.
+      change_phase "Handed over"
+      record_interrupted
+      exit 0
+      ;;
+    superseded)
+      # Job mode: keelson has moved our CronJob on to a newer version and
+      # started that version's deploy, which does everything this one would
+      # have and more. This one says it has stopped before it goes, for the
+      # same reason a handover does.
+      change_phase "Superseded"
+      record_interrupted
       exit 0
       ;;
     *)
       notify-error "reapply-self-if-changed left no outcome deploy understands in ${work}/self-outcome"
-      exit 42
+      exit "${EXIT_INTERNAL}"
       ;;
   esac
 fi
 
-change_phase true "Applying manifests"
+# Everything that changes what runs is one lock. Once the first of it has
+# started the rest follows, so the environment is never left part way between
+# two versions by being told to stop.
+lock "Deploy"
+
 # Before anything else: the prerequisite Jobs and what they need, applied
 # together and waited for. One that fails stops the deploy with nothing else
 # changed.
+change_phase "Running prerequisite jobs"
 run apply-jobs prerequisite
+
 # On a run-platform, what its children need of it goes in first, before any
 # child's deployer: each child's role binding in its own namespace, then the
 # cluster-scoped resources each child has delegated
 if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
+  change_phase "Applying on behalf of children"
   run apply-child-role-bindings
   run apply-on-behalf
 fi
+
+change_phase "Main deploy"
 run apply-manifests
+
 # After the rest of the run-platform is applied: child environments marked
 # seed-and-compare are seeded, or reapplied only if something real changed
 if [[ "${ENVIRONMENT_TYPE}" == "meta-env" ]]; then
+  change_phase "Reapplying seeds if changed"
   run reapply-seeds-if-changed
 fi
+
+unlock
+
 # Everything declared has to come up and stay up, what this deploy changed and
 # what it did not, with no pod restarting, before the deploy is any good. It
 # says what it finds itself and exits 63 for something that cannot get better
-# or 64 for running out of time. Anything else is the script going wrong.
-monitor_outcome=0
-run monitor-environment || monitor_outcome=$?
-if [[ ${monitor_outcome} -ne 0 ]]; then
-  if [[ ${monitor_outcome} -ne 63 && ${monitor_outcome} -ne 64 ]]; then
-    notify-error "Unexpected issue in 'monitor-environment', please report upstream."
-  fi
-  RUN_COMMAND="monitor-environment"
-  fails_with "${monitor_outcome}"
-fi
+# or 64 for running out of time. It only watches, so it holds no lock: a deploy
+# that is going badly is better stopped at once.
+change_phase "Checking stability"
+run monitor-environment
+
+# With everything declared up and stable, clean up: what is there and no
+# longer declared goes. Every step of it is one lock, and a step that fails
+# stops the clean up there and fails the deploy.
+lock "Clean up"
+
+# What the cluster serves, which of it clean up may look at, and what is
+# declared, laid out in work/cleanup for every step after it
+change_phase "Preparing for clean up"
+run clean-up-preparation
+
+# What is in our own namespace and not declared
+change_phase "Cleaning up namespaced resources"
+run clean-up-namespaced
+
+# TODO clean up stuff we don't have declared - leave the environment exactly as declared
+
+unlock
 
 # After everything else is in and stable: the postdeploy Jobs, waited for
 # unless they say not to. One that fails fails the deploy, with the rest of it
-# live.
+# live. A lock of their own: once they have started they are seen through.
+lock "Postdeploy jobs"
+change_phase "Running postdeploy jobs"
 run apply-jobs postdeploy
-# TODO apply in a more sophisticated way
-# TODO clean up stuff we don't have declared - leave the environment exactly as declared
+unlock
 
+change_phase "Reporting"
 run scan-images "after"
 
 run notify-images-changed
 
 elapsed=$(( $(date -u '+%s') - start_seconds ))
-notify-success "Deployment complete for ${ENVIRONMENT} version ${VERSION} in ${elapsed} seconds"
+notify-success "Deployment complete for ${ENVIRONMENT} version ${VERSION} in $(seconds_said "${elapsed}")"
 
-change_phase false "Complete"
+# The whole run is done: stable, cleaned up, postdeploy jobs finished. The end
+# is one write, the last phase with it, so the state never reads stable in a
+# phase that is not the end.
+DEPLOY_FINISHED=true
+PHASE="Complete"
+record_state finished "${PHASE}"
 
-# Sleep behavior depends on DEPLOY_MODE
-# shellcheck disable=SC2154 # DEPLOY_MODE set by environment, validated by validate-environment
-if [[ "${DEPLOY_MODE}" == "deployment" ]]; then
-  notify-info "Deployment complete - sleeping forever to allow operator access..."
-  while true; do interruptible_sleep 3600; done
-else
-  notify-info "Deployment complete - sleeping ${POST_DEPLOY_SLEEP_SUCCESS}s before exit..."
-  interruptible_sleep "${POST_DEPLOY_SLEEP_SUCCESS}"
-fi
+wait_after_finishing

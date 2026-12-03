@@ -16,9 +16,9 @@
 #     pod is running, so the cluster already agrees with the image tag in its
 #     own manifests.
 #
-# Whether the apply changed what runs this pod is then read off the cluster,
-# from the one workload that does: the Deployment named for this run-platform,
-# or in job mode its deployer CronJob (named for it, suspended, with keelson
+# Whether the apply changed what runs this pod is then told from the one
+# workload that does: the Deployment named for this run-platform, or in job
+# mode its deployer CronJob (named for it, suspended, with keelson
 # annotations). Its template before the apply, and after.
 #
 #   - Unchanged: no restart is coming, carry on. This is the same version
@@ -31,11 +31,26 @@
 #     writes to the same chat thread, so this one's last word has to be out
 #     before that one's first.
 #
+# Job mode has more to it, because keelson writes to that CronJob too and
+# starts a Job of its own when it moves the tag.
+#
+#   - Before anything else, the live CronJob's image tag. Newer than ours means
+#     keelson has moved it on and started the deploy of that newer version,
+#     which will find these differences itself and apply them. An older deploy
+#     pushing its own set over the cluster first would only be in its way, so
+#     this one stops: nothing is compared and nothing applied.
+#   - The CronJob is applied by itself and first, on condition that nothing has
+#     written to it since it was read, and the rest of the set only once that
+#     has gone through. Refused, everything is looked at again from the top, a
+#     few times over, and the newer tag is then most likely what is found.
+#     lib/reapply.bash has the whole of how and why.
+#
 # If a set has no such workload, someone has overridden the manifests and there
 # is nothing to read: the template counts as unchanged.
 #
 # What deploy should do next is written to work/self-outcome: continue,
-# stand-down or handed-over. The exit status only says whether this worked.
+# stand-down, handed-over or superseded. The exit status only says whether this
+# worked.
 #
 # Never forces conflicts. Objects applied by hand under another field manager,
 # after a bootstrap say, are reported and left for apply-force.
@@ -44,9 +59,14 @@
 # set is applied by its run-platform, never by itself.
 set -euo pipefail
 
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/timestamp.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy reapplies its own manifests, this is ${ENVIRONMENT_TYPE:-unset}"
-  exit 1
+  exit "${EXIT_INTERNAL}"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,11 +78,13 @@ self_dir="${work}/self"
 audit_dir="${work}/audit"
 differences="${audit_dir}/compare/self/differences"
 apply_log="${audit_dir}/apply-self.log"
+applied="${audit_dir}/apply-self-cronjob.json"
+refused="${audit_dir}/apply-self-cronjob.err"
 outcome="${work}/self-outcome"
 
-# The live template of the one workload in our own set that runs this pod.
+# The file in our own set that declares the one workload that runs this pod.
 # Nothing if the set holds no such workload.
-own_template() {
+own_workload_file() {
   local file
   for file in "${self_dir}"/**/*.yaml; do
     # shellcheck disable=SC2154 # DEPLOY_MODE and ENVIRONMENT set by final environment image build, validated by validate-environment
@@ -71,61 +93,179 @@ own_template() {
     else
       is_deployer_deployment "${file}" "${ENVIRONMENT}" || continue
     fi
-    # Returned explicitly: errexit is off inside the $(...) this is called from
-    live_workload_template "${file}" || return 1
+    printf '%s' "${file}"
     return 0
   done
 }
 
+say_it_differs() {
+  # Said once, however many times it has to be looked at
+  if [[ "${said_it_differs}" != "true" ]]; then
+    notify-info "Our manifests differ from our resources ($(differences_summary "${differences}")). Reapplying, which will cause a restart. This check should pass after that."
+    said_it_differs=true
+  fi
+}
+
+apply_failed() {
+  notify-error "Reapplying our own manifests failed - inspect $1
+If it reports a conflict with another field manager, these were last applied by hand: apply-force ${self_dir} takes them back."
+  exit "${EXIT_APPLY_REFUSED}"
+}
+
+# Job mode: a new Job from our updated CronJob carries on with the deploy, and
+# this one stops
+hand_over() {
+  # A Job that a reapply started and that still changes its own CronJob is
+  # going round in circles, so it stops rather than start another.
+  if [[ "${HOSTNAME:-}" == *-reapply-* ]]; then
+    notify-error "This Job was started by a reapply of our own manifests and has just had to reapply them again - not starting another"
+    exit "${EXIT_REAPPLIED_AGAIN}"
+  fi
+
+  # The deployer CronJob is named for the run-platform, so that is its name.
+  # The message goes out before the Job is created, and nothing waits for the
+  # Job afterwards: both write to the same chat thread.
+  local job
+  job="${ENVIRONMENT}-reapply-$(date -u '+%s')"
+  notify-info "Starting Job ${job} from our updated CronJob to carry on with the deploy. This one stops here."
+
+  if ! k create job --from="cronjob/${ENVIRONMENT}" "${job}" >> "${apply_log}" 2>&1; then
+    notify-error "Could not start Job ${job} from our updated CronJob - inspect ${apply_log}"
+    exit "${EXIT_APPLY_REFUSED}"
+  fi
+
+  echo "handed-over" > "${outcome}"
+}
+
+# The whole set in one apply, and what runs this pod read off the cluster
+# before it and after. For a workload nothing else writes to: the Deployment of
+# deployment mode, or no workload of ours in the set at all.
+reapply_reading_back() {
+  compare-set "${self_dir}"
+
+  if [[ ! -s "${differences}" ]]; then
+    log "Our manifests match our resources"
+    echo "continue" > "${outcome}"
+    return 0
+  fi
+
+  say_it_differs
+
+  local before=""
+  local after=""
+  if [[ -n "${own_workload}" ]] && ! before=$(live_workload_template "${own_workload}"); then
+    notify-error "Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changes it"
+    exit "${EXIT_CLUSTER_UNREADABLE}"
+  fi
+
+  if ! apply "${self_dir}" > "${apply_log}" 2>&1; then
+    apply_failed "${apply_log}"
+  fi
+
+  if [[ -n "${own_workload}" ]] && ! after=$(live_workload_template "${own_workload}"); then
+    notify-error "Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changed it"
+    exit "${EXIT_CLUSTER_UNREADABLE}"
+  fi
+
+  if [[ "${before}" == "${after}" ]]; then
+    notify-info "Reapplied our own manifests. Nothing that runs this pod changed, so no restart is coming after all - carrying on with the deploy."
+    echo "continue" > "${outcome}"
+    return 0
+  fi
+
+  echo "stand-down" > "${outcome}"
+}
+
+# Job mode, with our deployer CronJob in the set. Sets look_again when the
+# CronJob was written to by something else between our read of it and our
+# apply, so that everything has to be looked at again from the top.
+#
+# Always called as a statement of its own, never as the condition of an if or
+# a loop: there a failing step inside it would no longer stop the script.
+reapply_beside_keelson() {
+  local live
+  if ! live=$(live_object "${own_workload}"); then
+    notify-error "Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changes it"
+    exit "${EXIT_CLUSTER_UNREADABLE}"
+  fi
+
+  # A newer deploy of us is already on its way
+  local newer=""
+  if [[ -n "${live}" ]]; then
+    newer=$(newer_live_tag "${own_workload}" "${live}")
+  fi
+  if [[ -n "${newer}" ]]; then
+    notify-info "A Job launched from our CronJob is already running at ${newer#* }, newer than this Job's ${newer% *}. The newer image supersedes this, so this one stops here."
+    echo "superseded" > "${outcome}"
+    return 0
+  fi
+
+  compare-set "${self_dir}"
+
+  if [[ ! -s "${differences}" ]]; then
+    log "Our manifests match our resources"
+    echo "continue" > "${outcome}"
+    return 0
+  fi
+
+  say_it_differs
+
+  # Our CronJob is not in the cluster: nothing for keelson to have written to,
+  # and whatever the apply makes of it is new
+  if [[ -z "${live}" ]]; then
+    if ! apply "${self_dir}" > "${apply_log}" 2>&1; then
+      apply_failed "${apply_log}"
+    fi
+    hand_over
+    return 0
+  fi
+
+  # The CronJob first, as it was when we read it or not at all
+  local before
+  before=$(workload_template <<< "${live}")
+  if ! apply_at_version "${own_workload}" "$(yq -p=json '.metadata.resourceVersion' <<< "${live}")" "${applied}" "${refused}"; then
+    if [[ "${APPLY_REFUSED_AS_STALE}" == "true" ]]; then
+      look_again=true
+      return 0
+    fi
+    apply_failed "${refused}"
+  fi
+
+  if ! apply_all_but "${self_dir}" "${own_workload}" "${apply_log}"; then
+    apply_failed "${apply_log}"
+  fi
+
+  if [[ "${before}" == "$(workload_template < "${applied}")" ]]; then
+    notify-info "Reapplied our own manifests. Nothing that runs this pod changed, so no restart is coming after all - carrying on with the deploy."
+    echo "continue" > "${outcome}"
+    return 0
+  fi
+
+  hand_over
+}
+
 shopt -s globstar nullglob
 
-compare-set "${self_dir}"
+own_workload=$(own_workload_file)
+said_it_differs=false
 
-if [[ ! -s "${differences}" ]]; then
-  log "Our manifests match our resources"
-  echo "continue" > "${outcome}"
+if [[ "${DEPLOY_MODE}" != "job" || -z "${own_workload}" ]]; then
+  reapply_reading_back
   exit 0
 fi
 
-notify-info "Our manifests differ from our resources ($(differences_summary "${differences}")). Reapplying, which will cause a restart. This check should pass after that."
+try=1
+while true; do
+  look_again=false
+  reapply_beside_keelson
+  [[ "${look_again}" == "true" ]] || break
 
-before=$(own_template)
-
-if ! apply "${self_dir}" > "${apply_log}" 2>&1; then
-  notify-error "Reapplying our own manifests failed - inspect ${apply_log}
-If it reports a conflict with another field manager, these were last applied by hand: apply-force ${self_dir} takes them back."
-  exit 1
-fi
-
-after=$(own_template)
-
-if [[ "${before}" == "${after}" ]]; then
-  notify-info "Reapplied our own manifests. Nothing that runs this pod changed, so no restart is coming after all - carrying on with the deploy."
-  echo "continue" > "${outcome}"
-  exit 0
-fi
-
-if [[ "${DEPLOY_MODE}" != "job" ]]; then
-  echo "stand-down" > "${outcome}"
-  exit 0
-fi
-
-# Job mode. A Job that a reapply started and that still changes its own CronJob
-# is going round in circles, so it stops rather than start another.
-if [[ "${HOSTNAME:-}" == *-reapply-* ]]; then
-  notify-error "This Job was started by a reapply of our own manifests and has just had to reapply them again - not starting another"
-  exit 1
-fi
-
-# The deployer CronJob is named for the run-platform, so that is its name.
-# The message goes out before the Job is created, and nothing waits for the
-# Job afterwards: both write to the same chat thread.
-job="${ENVIRONMENT}-reapply-$(date -u '+%s')"
-notify-info "Starting Job ${job} from our updated CronJob to carry on with the deploy. This one stops here."
-
-if ! k create job --from="cronjob/${ENVIRONMENT}" "${job}" >> "${apply_log}" 2>&1; then
-  notify-error "Could not start Job ${job} from our updated CronJob - inspect ${apply_log}"
-  exit 1
-fi
-
-echo "handed-over" > "${outcome}"
+  if [[ ${try} -ge ${REAPPLY_TRIES} ]]; then
+    notify-error "Our own CronJob kept being written to by something else. Tried to apply it ${REAPPLY_TRIES} times and all were refused - inspect ${refused}"
+    exit "${EXIT_APPLY_REFUSED}"
+  fi
+  pause=$(reapply_retry_pause "${try}")
+  log "Our own CronJob was written to by something else between reading it and applying it, looking again in $(seconds_said "${pause}") (try ${try} of ${REAPPLY_TRIES})"
+  sleep "${pause}"
+  try=$((try + 1))
+done

@@ -13,6 +13,9 @@ setup() {
   install_mock_scan_images
   install_mock_notify_images_changed
   install_mock_monitor_environment
+  install_mock_clean_up
+  install_mock_record_deploy_state
+  install_mock_claim_deploy
   copy_fixture_manifests
   copy_fixture_templates
   copy_fixture_secrets
@@ -68,6 +71,18 @@ teardown() {
   result=$(<"${TEST_RUN_BASE}/work/manifests/secret.yaml")
   [[ "${result}" == *"super-secret-db-pass-123"* ]]
   [[ "${result}" == *"sk-test-key-abc-456"* ]]
+}
+
+@test "deploy names a Secret the build left marked for its checksum, and what refers to it, before the tree is split" {
+  yq -i '.metadata.name = "my-app-secret-checksum"' "${TEST_RUN_BASE}/manifests/secret.template.yaml"
+  yq -i '.spec.template.spec.containers[0].envFrom[0].secretRef.name = "my-app-secret-checksum"' "${TEST_RUN_BASE}/manifests/deployment.yaml"
+
+  run deploy
+  [ "$status" -eq 0 ]
+  local named
+  named=$(yq '.metadata.name' "${TEST_RUN_BASE}/work/stages/deploy/secret.yaml")
+  [[ "${named}" =~ ^my-app-[a-z2-7]{5}$ ]]
+  [ "$(yq '.spec.template.spec.containers[0].envFrom[0].secretRef.name' "${TEST_RUN_BASE}/work/stages/deploy/deployment.yaml")" = "${named}" ]
 }
 
 @test "deploy copies an environment's whole tree to the deploy stage and applies from there" {
@@ -220,8 +235,8 @@ line_of() {
   run_platform_with_one_seed
   export DEPLOY_MODE="deployment"
   write_own_workload Deployment "${TEST_RUN_BASE}/manifests/run-platform-test/deployment.yaml" run-platform-own-bbbbb
-  write_own_workload Deployment "${TEST_RUN_BASE}/previous-deployment.yaml" run-platform-own-aaaaa
-  cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/previous-deployment.yaml"
+  write_own_workload Deployment "${TEST_RUN_BASE}/deployment-previous.yaml" run-platform-own-aaaaa
+  cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/deployment-previous.yaml"
   run deploy
   [[ "$output" == *"Waiting up to 600 seconds to be replaced by an up-to-date pod from our reapplied manifests"* ]]
   [[ "$output" != *"Deployment complete"* ]]
@@ -252,10 +267,10 @@ line_of() {
   export DEPLOY_MODE="deployment"
   export SELF_REPLACEMENT_WAIT="30"
   write_own_workload Deployment "${TEST_RUN_BASE}/manifests/run-platform-test/deployment.yaml" run-platform-own-bbbbb
-  write_own_workload Deployment "${TEST_RUN_BASE}/previous-deployment.yaml" run-platform-own-aaaaa
-  cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/previous-deployment.yaml"
+  write_own_workload Deployment "${TEST_RUN_BASE}/deployment-previous.yaml" run-platform-own-aaaaa
+  cluster_holds "${SELF_SET}/deployment.yaml" "${TEST_RUN_BASE}/deployment-previous.yaml"
   run deploy
-  [[ "$output" == *"Reapplied our own manifests 30s ago and this pod has not been replaced"* ]]
+  [[ "$output" == *"Reapplied our own manifests 30 seconds ago and this pod has not been replaced"* ]]
   [[ "$output" == *"Deployment error during 'Waiting to be replaced'"* ]]
   [[ "$output" == *"Exit code: 60"* ]]
   [[ "$output" == *"Sleeping forever for inspection"* ]]
@@ -267,8 +282,8 @@ line_of() {
   run_platform_with_one_seed
   export HOSTNAME="run-platform-test-29384756-abcde"
   write_own_workload CronJob "${TEST_RUN_BASE}/manifests/run-platform-test/cronjob.yaml" run-platform-own-bbbbb
-  write_own_workload CronJob "${TEST_RUN_BASE}/previous-cronjob.yaml" run-platform-own-aaaaa
-  cluster_holds "${SELF_SET}/cronjob.yaml" "${TEST_RUN_BASE}/previous-cronjob.yaml"
+  write_own_workload CronJob "${TEST_RUN_BASE}/cronjob-previous.yaml" run-platform-own-aaaaa
+  cluster_holds "${SELF_SET}/cronjob.yaml" "${TEST_RUN_BASE}/cronjob-previous.yaml"
   run deploy
   [ "$status" -eq 0 ]
   [[ "$output" != *"Deployment complete"* ]]
@@ -276,6 +291,38 @@ line_of() {
   run grep -- "-R -f ${STAGED}/" "${K_LOG}"
   [ "$status" -eq 1 ]
   run grep -- "-R -f ${SEED_SET}" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy stops, letting go of the deploy and doing nothing more, when a newer deploy of it is already on its way" {
+  run_platform_with_one_seed
+  cat > "${TEST_MOCK_BIN}/reapply-self-if-changed" << 'MOCK'
+#!/usr/bin/env bash
+echo "superseded" > "${RUN_BASE_PATH}/work/self-outcome"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/reapply-self-if-changed"
+  run deploy
+  [ "$status" -eq 0 ]
+  [ "$(tail -n 2 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "phase|Superseded|
+interrupted" ]
+  [[ "$output" != *"Deployment complete"* ]]
+  run grep -- "-R -f ${STAGED}/" "${K_LOG}"
+  [ "$status" -eq 1 ]
+  run grep -- "-R -f ${SEED_SET}" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy that hands over lets go of the deploy as it goes, so the new Job does not wait for a pod that has gone" {
+  run_platform_with_one_seed
+  export HOSTNAME="run-platform-test-29384756-abcde"
+  write_own_workload CronJob "${TEST_RUN_BASE}/manifests/run-platform-test/cronjob.yaml" run-platform-own-bbbbb
+  write_own_workload CronJob "${TEST_RUN_BASE}/cronjob-previous.yaml" run-platform-own-aaaaa
+  cluster_holds "${SELF_SET}/cronjob.yaml" "${TEST_RUN_BASE}/cronjob-previous.yaml"
+  run deploy
+  [ "$status" -eq 0 ]
+  [ "$(tail -n 2 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "phase|Handed over|
+interrupted" ]
+  run grep -E "^(finished|failed)" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
   [ "$status" -eq 1 ]
 }
 
@@ -348,7 +395,7 @@ MOCK
   printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: app-one-space\n' \
     > "${TEST_RUN_BASE}/manifests/app-one/namespace.yaml"
   printf 'apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\n' \
-    > "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+    > "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -eq 0 ]
   local crd_wait namespace_dry_run
@@ -367,14 +414,14 @@ write_widget_crd() {
 
 @test "deploy on a run-platform dry-runs, applies and waits on its CRDs before it validates the tree" {
   run_platform_with_one_seed
-  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -eq 0 ]
   local crds="${TEST_RUN_BASE}/work/stages/crds"
-  [ -f "${crds}/app-one/widget-crd.yaml" ]
-  [ ! -e "${STAGED}/app-one/widget-crd.yaml" ]
+  [ -f "${crds}/app-one/customresourcedefinition-widget.yaml" ]
+  [ ! -e "${STAGED}/app-one/customresourcedefinition-widget.yaml" ]
   local crd_dry_run crd_apply crd_wait tree_dry_run own
-  crd_dry_run=$(line_of "--dry-run=server .* -f ${crds}/app-one/widget-crd.yaml")
+  crd_dry_run=$(line_of "--dry-run=server .* -f ${crds}/app-one/customresourcedefinition-widget.yaml")
   crd_apply=$(line_of "-R -f ${crds}")
   crd_wait=$(line_of "^get customresourcedefinition widgets.example.com ")
   tree_dry_run=$(line_of "--dry-run=server .* -f ${TEST_RUN_BASE}/work/manifests/")
@@ -387,16 +434,16 @@ write_widget_crd() {
 
 @test "deploy on a run-platform still validates its CRDs with the rest of the tree" {
   run_platform_with_one_seed
-  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -eq 0 ]
-  grep -q -- "--dry-run=server .* -f ${TEST_RUN_BASE}/work/manifests/app-one/widget-crd.yaml" "${K_LOG}"
+  grep -q -- "--dry-run=server .* -f ${TEST_RUN_BASE}/work/manifests/app-one/customresourcedefinition-widget.yaml" "${K_LOG}"
 }
 
 @test "deploy on a run-platform applies nothing and validates nothing else when a CRD is refused" {
   run_platform_with_one_seed
   install_mock_k_failing_dry_run
-  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -ne 0 ]
   [[ "$output" == *"CRDs refused by the cluster: 1/1, none applied"* ]]
@@ -407,11 +454,11 @@ write_widget_crd() {
 }
 
 @test "deploy fails an environment whose manifests hold a CRD, before asking the cluster anything" {
-  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/widget-crd.yaml"
+  write_widget_crd "${TEST_RUN_BASE}/manifests/app-one/customresourcedefinition-widget.yaml"
   run deploy
   [ "$status" -ne 0 ]
   [[ "$output" == *"CRDs in a env deploy: 1"* ]]
-  [[ "$output" == *"app-one/widget-crd.yaml"* ]]
+  [[ "$output" == *"app-one/customresourcedefinition-widget.yaml"* ]]
   [ ! -f "${TEST_RUN_BASE}/work/k-commands.log" ]
 }
 
@@ -650,6 +697,19 @@ job_among_the_fixtures() {
   [[ "$output" == *"The postdeploy jobs have finished: 1 waited for"* ]]
 }
 
+@test "deploy does the whole of the split in one step and one phase, before anything is validated" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  local stages="${TEST_RUN_BASE}/work/stages"
+  job_among_the_fixtures prerequisite-job-migrate.yaml
+  # A file named as a job that is not one: the split refuses it
+  cp "${TEST_RUN_BASE}/manifests/configmap.yaml" "${TEST_RUN_BASE}/manifests/postdeploy-job-sneaky.yaml"
+  run deploy
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"Named as a postdeploy job but it is not a Job"* ]]
+  [[ "$output" == *"Deployment error during 'Splitting manifests'"* ]]
+  [ ! -e "${K_LOG}" ]
+}
+
 @test "deploy stops with nothing else applied when a prerequisite job fails" {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
   local stages="${TEST_RUN_BASE}/work/stages"
@@ -725,7 +785,8 @@ job_among_the_fixtures() {
   job_among_the_fixtures postdeploy-job-announce.yaml
   run deploy
   [ "$status" -eq 63 ]
-  [[ "$output" != *"Unexpected issue"* ]]
+  [[ "$output" == *"Deployment error during 'Checking stability'"* ]]
+  [[ "$output" != *"please report upstream"* ]]
   [[ "$output" != *"Deployment complete"* ]]
   run grep -- "-R -f ${TEST_RUN_BASE}/work/stages/postdeploy" "${K_LOG}"
   [ "$status" -eq 1 ]
@@ -735,16 +796,407 @@ job_among_the_fixtures() {
   install_mock_monitor_environment 64
   run deploy
   [ "$status" -eq 64 ]
-  [[ "$output" != *"Unexpected issue"* ]]
+  [[ "$output" == *"Deployment error during 'Checking stability'"* ]]
+  [[ "$output" != *"please report upstream"* ]]
   [[ "$output" != *"Deployment complete"* ]]
 }
 
-@test "deploy says the stability check itself went wrong when it exits with any other code" {
-  install_mock_monitor_environment 2
+# Three things told apart by the exit code: the deployment failing, our own
+# side being broken, and an error nobody handled
+
+@test "deploy calls a step that decided to fail a deployment error, and asks for no report" {
+  local code
+  for code in 43 64 68; do
+    # A fresh work dir each time round, with the mock cluster put back in it
+    rm -rf "${TEST_RUN_BASE}/work"
+    mkdir -p "${TEST_RUN_BASE}/work"
+    install_mock_k
+    install_mock_monitor_environment "${code}"
+    run deploy
+    [ "$status" -eq "${code}" ]
+    grep -q "^FAILURE: Deployment error during 'Checking stability'$" "${TEST_RUN_BASE}/work/notifications.log"
+    [[ "$output" != *"Internal error"* ]]
+    [[ "$output" != *"Unhandled error"* ]]
+    [[ "$output" != *"please report upstream"* ]]
+  done
+}
+
+@test "deploy calls a step that found our own side broken an internal error, and asks for it to be reported" {
+  install_mock_monitor_environment 42
   run deploy
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"Unexpected issue in 'monitor-environment', please report upstream."* ]]
+  [ "$status" -eq 42 ]
+  grep -q "^FAILURE: Internal error during 'Checking stability', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"Deployment error"* ]]
+  [[ "$output" != *"Unhandled error"* ]]
   [[ "$output" != *"Deployment complete"* ]]
+}
+
+@test "deploy calls a code none of our scripts chose an unhandled error, whichever step it comes from, and asks for it to be reported" {
+  local code
+  for code in 1 2 3 4 41 124 125 126 127 137; do
+    # A fresh work dir each time round, with the mock cluster put back in it
+    rm -rf "${TEST_RUN_BASE}/work"
+    mkdir -p "${TEST_RUN_BASE}/work"
+    install_mock_k
+    install_mock_monitor_environment "${code}"
+    run deploy
+    [ "$status" -eq "${code}" ]
+    grep -q "^FAILURE: Unhandled error during 'Checking stability', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+    grep -q "Command: monitor-environment$" "${TEST_RUN_BASE}/work/notifications.log"
+    [[ "$output" != *"Deployment error"* ]]
+    [[ "$output" != *"Internal error"* ]]
+    [[ "$output" != *"Deployment complete"* ]]
+  done
+}
+
+@test "deploy does not single out the stability check: the same goes for an early step" {
+  cat > "${TEST_MOCK_BIN}/prepare-manifests" << 'MOCK'
+#!/usr/bin/env bash
+exit 1
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/prepare-manifests"
+  run deploy
+  [ "$status" -eq 1 ]
+  grep -q "^FAILURE: Unhandled error during 'Preparing manifests', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "Command: prepare-manifests$" "${TEST_RUN_BASE}/work/notifications.log"
+}
+
+# The step that failed is named as it was called, whatever its exit code
+
+@test "deploy names the step that failed in what it reports, with the arguments it was given" {
+  cat > "${TEST_MOCK_BIN}/apply-jobs" << 'MOCK'
+#!/usr/bin/env bash
+exit 61
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/apply-jobs"
+  run deploy
+  [ "$status" -eq 61 ]
+  grep -q "Command: apply-jobs prerequisite$" "${TEST_RUN_BASE}/work/notifications.log"
+}
+
+@test "deploy names the step that failed, not one that went before it and passed" {
+  install_mock_monitor_environment 64
+  run deploy
+  [ "$status" -eq 64 ]
+  grep -q "Command: monitor-environment$" "${TEST_RUN_BASE}/work/notifications.log"
+  run grep -c "Command:" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$output" -eq 1 ]
+}
+
+@test "deploy reports a refused main apply as a deployment error with its own exit code, not as unhandled" {
+  cluster_fails apply
+  run deploy
+  [ "$status" -eq 56 ]
+  [[ "$output" == *"Apply failed for run-test-env"* ]]
+  grep -q "^FAILURE: Deployment error during 'Main deploy'$" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"please report upstream"* ]]
+}
+
+@test "deploy reports manifests the cluster rejects as a deployment error with its own exit code" {
+  install_mock_k_failing_dry_run
+  run deploy
+  [ "$status" -eq 55 ]
+  grep -q "^FAILURE: Deployment error during 'Validating manifests'$" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"please report upstream"* ]]
+}
+
+@test "deploy calls a token style the build should have refused an internal error, whichever of the two styles it is" {
+  local style
+  for style in TOKEN_NAME_STYLE TOKEN_DELIMITER_STYLE; do
+    # A fresh work dir each time round, with the mock cluster put back in it
+    rm -rf "${TEST_RUN_BASE}/work"
+    mkdir -p "${TEST_RUN_BASE}/work"
+    install_mock_k
+    export TOKEN_NAME_STYLE="PascalCase"
+    export TOKEN_DELIMITER_STYLE="shell"
+    export "${style}=no-such-style"
+    run deploy
+    [ "$status" -eq 42 ]
+    grep -q "^ERROR: Token style validation failed - check TOKEN_NAME_STYLE and TOKEN_DELIMITER_STYLE$" "${TEST_RUN_BASE}/work/notifications.log"
+    grep -q "^FAILURE: Internal error during 'Pre-validation', please report upstream\.$" "${TEST_RUN_BASE}/work/notifications.log"
+    grep -q "Command: validate_token_styles" "${TEST_RUN_BASE}/work/notifications.log"
+    [[ "$output" != *"Deployment complete"* ]]
+  done
+}
+
+@test "deploy reports token names its validator refuses as a deployment error with its own exit code" {
+  # The fixtures' secrets are named in PascalCase, which this validator refuses
+  export TOKEN_NAME_STYLE="UPPER_SNAKE"
+  run deploy
+  [ "$status" -eq 67 ]
+  grep -q "^FAILURE: Deployment error during 'Processing secrets'$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "Command: token name validator UPPER_SNAKE" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"please report upstream"* ]]
+}
+
+@test "deploy reports a Secret it cannot name for its checksum as a deployment error with its own exit code" {
+  # Marked, and a checksum length longer than a hash is
+  export RESOURCE_CHECKSUM_LENGTH=60
+  yq -i '.metadata.name = "my-app-secret-checksum"' "${TEST_RUN_BASE}/manifests/secret.template.yaml"
+  run deploy
+  [ "$status" -eq 69 ]
+  grep -q "^FAILURE: Deployment error during 'Processing secrets'$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "Command: checksum-secrets$" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"please report upstream"* ]]
+}
+
+# The state it records in the cluster
+
+@test "deploy claims the deploy first, then records each phase as it begins with the lock it is in, and the end, in that order" {
+  run deploy
+  [ "$status" -eq 0 ]
+  [ "$(<"${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "claimed|Pre-validation
+phase|Preparing manifests|
+phase|Processing secrets|
+phase|Splitting manifests|
+phase|Validating manifests|
+phase|Recording the baseline|
+phase|Running prerequisite jobs|Deploy
+phase|Main deploy|Deploy
+phase|Checking stability|
+phase|Preparing for clean up|Clean up
+phase|Cleaning up namespaced resources|Clean up
+phase|Running postdeploy jobs|Postdeploy jobs
+phase|Reporting|
+finished|Complete" ]
+}
+
+@test "deploy records the end in one write: nothing is written after it" {
+  run deploy
+  [ "$status" -eq 0 ]
+  [ "$(tail -n 1 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "finished|Complete" ]
+  [ "$(grep -c "^finished" "${TEST_RUN_BASE}/work/deploy-state-calls.log")" -eq 1 ]
+  run grep -xF "phase|Complete|" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy on a run-platform records the phases and locks only a run-platform has" {
+  run_platform_with_one_seed
+  cluster_holds "${SELF_SET}/configmap.yaml" "${TEST_RUN_BASE}/manifests/run-platform-test/configmap.yaml"
+  run deploy
+  [ "$status" -eq 0 ]
+  grep -qxF "phase|Applying CRDs|Cluster foundations" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  grep -qxF "phase|Applying namespaces|Cluster foundations" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  grep -qxF "phase|Reapplying own manifests if changed|Own manifests" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  grep -qxF "phase|Applying on behalf of children|Deploy" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  grep -qxF "phase|Reapplying seeds if changed|Deploy" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+}
+
+@test "deploy records the phase that failed and what it exited with, once, and never that it finished" {
+  install_mock_monitor_environment 64
+  run deploy
+  [ "$status" -eq 64 ]
+  [ "$(grep -c "^failed" "${TEST_RUN_BASE}/work/deploy-state-calls.log")" -eq 1 ]
+  [ "$(tail -n 1 "${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "failed|Checking stability|64" ]
+  run grep -E "^(finished|interrupted)" "${TEST_RUN_BASE}/work/deploy-state-calls.log"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy says it has started while its own checks are still going, so one that fails is a recorded failure of 'Pre-validation'" {
+  export CLEAN_UP_EXCLUDED_KINDS_DIR="${TEST_RUN_BASE}/excluded-kinds"
+  mkdir -p "${CLEAN_UP_EXCLUDED_KINDS_DIR}"
+  echo "Secret||ours" > "${CLEAN_UP_EXCLUDED_KINDS_DIR}/default.txt"
+  run deploy
+  [ "$status" -eq 53 ]
+  [ "$(<"${TEST_RUN_BASE}/work/deploy-state-calls.log")" = "claimed|Pre-validation
+failed|Pre-validation|53" ]
+}
+
+@test "deploy records nothing at all when it fails before the environment's name is known good" {
+  cat > "${TEST_MOCK_BIN}/validate-notify" << 'MOCK'
+#!/usr/bin/env bash
+exit 44
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/validate-notify"
+  run deploy
+  [ "$status" -eq 44 ]
+  [ ! -e "${TEST_RUN_BASE}/work/deploy-state-calls.log" ]
+}
+
+@test "deploy writes its state to the cluster with the real scripts: the ConfigMap made once, and the version it finished" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  rm "${TEST_MOCK_BIN}/record-deploy-state" "${TEST_MOCK_BIN}/claim-deploy"
+  run deploy
+  [ "$status" -eq 0 ]
+  [ "$(grep -c -- "^apply --server-side --field-manager=kaptain/env/run-test-env -R -f ${TEST_RUN_BASE}/work/deploy-state/configmap-deploy-state.yaml$" "${K_LOG}")" -eq 1 ]
+  grep -qF '"state":"deploying","phase":"Pre-validation"' "${K_LOG}"
+  grep -qF '"phase":"Main deploy","lock":"Deploy"' "${K_LOG}"
+  grep -qF '"phase":"Checking stability","lock":null' "${K_LOG}"
+  grep -qF '"state":"stable","phase":"Complete","lock":null,"holder":null,"finished-version":"v1.0.0"' "${K_LOG}"
+  # Written before anything is applied, and that it finished after everything is
+  local started applied finished
+  started=$(line_of '"state":"deploying"')
+  applied=$(line_of "-R -f ${TEST_RUN_BASE}/work/stages/deploy")
+  finished=$(line_of '"state":"stable"')
+  [ "${started}" -lt "${applied}" ]
+  [ "${applied}" -lt "${finished}" ]
+}
+
+# Claiming the deploy, and a version that has already finished deploying
+
+@test "deploy stands down when claim-deploy says this version has already finished: it says so, applies nothing, records nothing, and ends as a deploy does" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  install_mock_claim_deploy 2026-11-29T10:16:20Z
+  run deploy
+  [ "$status" -eq 0 ]
+  grep -qxF "INFO: Version v1.0.0 already finished deploying at 2026-11-29T10:16:20Z - not deploying again" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" == *"Deployment complete - sleeping 600 seconds before exit..."* ]]
+  run grep -- "-R -f" "${K_LOG}"
+  [ "$status" -ne 0 ]
+  [ ! -e "${TEST_RUN_BASE}/work/deploy-state-calls.log" ]
+  run grep "^SUCCESS:" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy with the real claim deploys a version that has already finished again, when it has not been told otherwise" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  rm "${TEST_MOCK_BIN}/claim-deploy"
+  deploy_state_holds run-test-env stable v1.0.0
+  run deploy
+  [ "$status" -eq 0 ]
+  grep -q -- "-R -f ${TEST_RUN_BASE}/work/stages/deploy" "${K_LOG}"
+  grep -q "^SUCCESS: Deployment complete for run-test-env version v1.0.0" "${TEST_RUN_BASE}/work/notifications.log"
+  # It claimed, on the version of the deploy state it read, before it applied
+  local claimed applied
+  claimed=$(line_of '"metadata":{"resourceVersion":"7"},"data":{"version":"v1.0.0","state":"deploying","phase":"Pre-validation"')
+  applied=$(line_of "-R -f ${TEST_RUN_BASE}/work/stages/deploy")
+  [ "${claimed}" -lt "${applied}" ]
+}
+
+@test "deploy with the real claim, told not to redeploy, stands down on a version the deploy state says has finished" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  rm "${TEST_MOCK_BIN}/claim-deploy"
+  export DEPLOY_VERSION_FINISHED_REDEPLOY="false"
+  deploy_state_holds run-test-env stable v1.0.0 "" v1.0.0 2026-11-29T10:16:20Z
+  run deploy
+  [ "$status" -eq 0 ]
+  grep -qxF "INFO: Version v1.0.0 already finished deploying at 2026-11-29T10:16:20Z - not deploying again" "${TEST_RUN_BASE}/work/notifications.log"
+  run grep -E -- "-R -f|^patch " "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy with the real claim, told not to redeploy, still deploys when the last version to finish is another, or this one's last run did not end stable" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  rm "${TEST_MOCK_BIN}/claim-deploy"
+  export DEPLOY_VERSION_FINISHED_REDEPLOY="false"
+  local recorded
+  for recorded in "stable v0.9.0" "failed v1.0.0" "interrupted v1.0.0"; do
+    # A fresh work dir each time round, with the mock cluster put back in it
+    rm -rf "${TEST_RUN_BASE}/work"
+    mkdir -p "${TEST_RUN_BASE}/work"
+    install_mock_k
+    # shellcheck disable=SC2086 # Two words: the state and the version
+    deploy_state_holds run-test-env ${recorded}
+    run deploy
+    [ "$status" -eq 0 ]
+    grep -q -- "-R -f ${TEST_RUN_BASE}/work/stages/deploy" "${K_LOG}"
+    grep -q "^SUCCESS: Deployment complete for run-test-env version v1.0.0" "${TEST_RUN_BASE}/work/notifications.log"
+  done
+}
+
+@test "deploy refuses a value for redeploying that is neither true nor false, before it claims or does anything" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  export DEPLOY_VERSION_FINISHED_REDEPLOY="maybe"
+  run deploy
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"DEPLOY_VERSION_FINISHED_REDEPLOY must be true or false when it is set, got 'maybe'"* ]]
+  run grep -E -- "^get configmap|-R -f" "${K_LOG}"
+  [ "$status" -ne 0 ]
+  [ ! -e "${TEST_RUN_BASE}/work/deploy-state-calls.log" ]
+}
+
+# Clean up
+
+@test "deploy fails before it prepares or applies anything when a file of kinds clean up never looks at is wrong" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  export CLEAN_UP_EXCLUDED_KINDS_DIR="${TEST_RUN_BASE}/excluded-kinds"
+  mkdir -p "${CLEAN_UP_EXCLUDED_KINDS_DIR}"
+  echo "Secret||ours" > "${CLEAN_UP_EXCLUDED_KINDS_DIR}/default.txt"
+  run deploy
+  [ "$status" -eq 53 ]
+  [[ "$output" == *"Secret is decided by clean up itself and cannot be named here"* ]]
+  [[ "$output" == *"Deployment error during 'Pre-validation'"* ]]
+  [ ! -e "${K_LOG}" ]
+  [ ! -e "${TEST_RUN_BASE}/work/manifests/deployment.yaml" ]
+}
+
+@test "deploy cleans up once the environment is stable and before the postdeploy jobs" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  local stages="${TEST_RUN_BASE}/work/stages"
+  job_among_the_fixtures postdeploy-job-announce.yaml
+  job_ends "${stages}/postdeploy/postdeploy-job-announce.yaml" Complete
+  run deploy
+  [ "$status" -eq 0 ]
+  local checked prepared cleaned after
+  checked=$(line_of "^monitor-environment$")
+  prepared=$(line_of "^clean-up-preparation$")
+  cleaned=$(line_of "^clean-up-namespaced$")
+  after=$(line_of "-R -f ${stages}/postdeploy")
+  [ "${checked}" -lt "${prepared}" ]
+  [ "${prepared}" -lt "${cleaned}" ]
+  [ "${cleaned}" -lt "${after}" ]
+}
+
+@test "deploy does not clean up an environment that is not stable" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  install_mock_monitor_environment 64
+  run deploy
+  [ "$status" -eq 64 ]
+  run grep -- "^clean-up-" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy fails, and runs no postdeploy jobs, when a clean up step fails" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  install_mock_clean_up_step clean-up-namespaced 65
+  job_among_the_fixtures postdeploy-job-announce.yaml
+  run deploy
+  [ "$status" -eq 65 ]
+  [[ "$output" == *"Deployment error during 'Cleaning up namespaced resources'"* ]]
+  grep -q "Command: clean-up-namespaced$" "${TEST_RUN_BASE}/work/notifications.log"
+  [[ "$output" != *"Deployment complete"* ]]
+  run grep -- "-R -f ${TEST_RUN_BASE}/work/stages/postdeploy" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy stops the clean up at a step that fails, naming that step's phase" {
+  K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
+  install_mock_clean_up_step clean-up-preparation 57
+  run deploy
+  [ "$status" -eq 57 ]
+  [[ "$output" == *"Deployment error during 'Preparing for clean up'"* ]]
+  grep -q "Command: clean-up-preparation$" "${TEST_RUN_BASE}/work/notifications.log"
+  run grep -- "^clean-up-namespaced$" "${K_LOG}"
+  [ "$status" -eq 1 ]
+}
+
+@test "deploy reports a failed postdeploy job as failing in its own phase, not during clean up" {
+  local stages="${TEST_RUN_BASE}/work/stages"
+  job_among_the_fixtures postdeploy-job-announce.yaml
+  job_ends "${stages}/postdeploy/postdeploy-job-announce.yaml" Failed
+  run deploy
+  [ "$status" -eq 61 ]
+  [[ "$output" == *"Deployment error during 'Running postdeploy jobs'"* ]]
+}
+
+@test "deploy runs the real clean up against what it declared, by the policy it was built with" {
+  rm "${TEST_MOCK_BIN}/clean-up-preparation" "${TEST_MOCK_BIN}/clean-up-namespaced"
+  # The policy validate-container would have extracted, were it not a mock here
+  mkdir -p "${TEST_RUN_BASE}/work/cleanup" "${TEST_RUN_BASE}/work/mock-k-cluster/namespace"
+  printf 'apiVersion: kaptain.org/1.39\nkind: kubernetes-run-environment\nspec:\n  main:\n    environment:\n      cleanUp:\n        policy: dryrun\n' \
+    > "${TEST_RUN_BASE}/work/cleanup/cleanup-policy.yaml"
+  printf '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"my-app"},"spec":{}}' \
+    > "${TEST_RUN_BASE}/work/mock-k-cluster/namespace/Deployment-my-app"
+  printf '{"apiVersion":"v1","kind":"Service","metadata":{"name":"left-behind"},"spec":{}}' \
+    > "${TEST_RUN_BASE}/work/mock-k-cluster/namespace/Service-left-behind"
+  run deploy
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Clean up would remove (dry run):
+  Service left-behind"* ]]
+  [[ "$output" != *"Deployment my-app"* ]]
+  [[ "$output" == *"Deployment complete"* ]]
+  grep -qxF "Deployment|apps|deployments.apps|namespaced|true" "${TEST_RUN_BASE}/work/cleanup/eligible-namespaced"
+  grep -qxF "Deployment|apps|my-app|deployment.yaml" "${TEST_RUN_BASE}/work/cleanup/declared-namespaced"
 }
 
 @test "deploy outputs elapsed time" {
@@ -770,12 +1222,12 @@ job_among_the_fixtures() {
 @test "deploy sends an error through notify-failure, not notify-error" {
   cat > "${TEST_MOCK_BIN}/apply-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 3
+exit 56
 MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
   [ "$status" -ne 0 ]
-  grep -q "^FAILURE: Deployment error during 'Applying manifests'" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "^FAILURE: Deployment error during 'Main deploy'" "${TEST_RUN_BASE}/work/notifications.log"
   ! grep -q "^ERROR: Deployment error" "${TEST_RUN_BASE}/work/notifications.log"
   ! grep -q "^SUCCESS:" "${TEST_RUN_BASE}/work/notifications.log"
 }
@@ -819,14 +1271,21 @@ MOCK
 @test "deploy in job mode sleeps POST_DEPLOY_SLEEP_SUCCESS before exit" {
   export DEPLOY_MODE="job"
   run deploy
-  [[ "$output" == *"sleeping 600s before exit"* ]]
+  [[ "$output" == *"sleeping 600 seconds before exit"* ]]
+}
+
+@test "deploy says second, not seconds, for a sleep of one" {
+  export DEPLOY_MODE="job"
+  export POST_DEPLOY_SLEEP_SUCCESS="1"
+  run deploy
+  [[ "$output" == *"Deployment complete - sleeping 1 second before exit..."* ]]
 }
 
 @test "deploy in job mode uses custom POST_DEPLOY_SLEEP_SUCCESS" {
   export DEPLOY_MODE="job"
   export POST_DEPLOY_SLEEP_SUCCESS="120"
   run deploy
-  [[ "$output" == *"sleeping 120s before exit"* ]]
+  [[ "$output" == *"sleeping 120 seconds before exit"* ]]
 }
 
 @test "deploy in deployment mode sleeps forever" {
@@ -841,12 +1300,12 @@ MOCK
   # Make apply-manifests fail to trigger error handler
   cat > "${TEST_MOCK_BIN}/apply-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 3
+exit 56
 MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
   [ "$status" -ne 0 ]
-  [[ "$output" == *"Sleeping 86400s before exit"* ]]
+  [[ "$output" == *"Sleeping 86400 seconds before exit"* ]]
 }
 
 @test "deploy in job mode on error uses custom POST_DEPLOY_SLEEP_FAILURE" {
@@ -855,12 +1314,12 @@ MOCK
   # Make apply-manifests fail to trigger error handler
   cat > "${TEST_MOCK_BIN}/apply-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 3
+exit 56
 MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy
   [ "$status" -ne 0 ]
-  [[ "$output" == *"Sleeping 300s before exit"* ]]
+  [[ "$output" == *"Sleeping 300 seconds before exit"* ]]
 }
 
 @test "deploy in deployment mode on error sleeps forever" {
@@ -869,7 +1328,7 @@ MOCK
   # Make apply-manifests fail to trigger error handler
   cat > "${TEST_MOCK_BIN}/apply-manifests" << 'MOCK'
 #!/usr/bin/env bash
-exit 3
+exit 56
 MOCK
   chmod +x "${TEST_MOCK_BIN}/apply-manifests"
   run deploy

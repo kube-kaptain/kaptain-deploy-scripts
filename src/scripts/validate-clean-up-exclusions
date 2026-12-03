@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# Validate the files naming what clean up never touches, before a deploy does
+# anything: clean up reads them after the deploy is live, which is no time to
+# find one is wrong. Fit to run in an image build as well, so that a bad file
+# fails the build that added it.
+#
+# There are two dirs of them (see lib/clean-up.bash), each read as every *.txt
+# in it. Blank lines and lines starting with # are skipped. Each dir has to be
+# there and hold at least one .txt file, and no line may be said twice.
+#
+# Kinds never looked at, a line being <kind>|<api group>|<reason>:
+#
+#   - exactly three fields
+#   - the kind is a kind name, or a glob of one with * and ?
+#   - the API group is empty, a group name, or a glob of one
+#   - a kind that is nothing but wildcards needs a group that is not: a line
+#     must not be able to exclude everything
+#   - the reason is not empty
+#   - ConfigMap, Secret, Job, Namespace and CustomResourceDefinition are not
+#     named: clean up decides about those itself
+#
+# Resources never removed, a line being <kind>|<api group>|<how>|<value>|<reason>:
+#
+#   - exactly five fields
+#   - the kind is a kind name and the API group is empty or a group name, with
+#     no globs: a line is about one kind
+#   - <how> is name, type, label or annotation
+#   - the value fits it: a name or a glob of one; a Secret type, and only on a
+#     Secret; a label key or key=value; an annotation key
+#   - the reason is not empty
+#
+# Every problem is reported before failing. Exit 53.
+set -euo pipefail
+
+# shellcheck source=src/scripts/lib/exit-codes.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=src/scripts/lib/clean-up.bash
+source "${SCRIPT_DIR}/lib/clean-up.bash"
+
+# A kind name, an API group, and what a glob of either may add
+kind_name='^[A-Za-z0-9]+$'
+kind_or_glob='^[A-Za-z0-9*?]+$'
+group_name='^[a-z0-9.-]*$'
+group_or_glob='^[a-z0-9.*?-]*$'
+# What a value may be, by how it matches
+name_or_glob='^[A-Za-z0-9*?._:-]+$'
+secret_type='^[A-Za-z0-9./_-]+$'
+label_or_pair='^[A-Za-z0-9./_-]+(=[A-Za-z0-9._-]*)?$'
+annotation_key='^[A-Za-z0-9./_-]+$'
+
+problems=()
+files_read=0
+lines_read=0
+
+# One line of a kinds file: where it is, then the line
+check_kind_line() {
+  local at="$1"
+  local line="$2"
+  local separators="${line//[^|]/}"
+  local kind group reason
+
+  if [[ ${#separators} -ne 2 ]]; then
+    problems+=("${at}: not <kind>|<api group>|<reason>: ${line}")
+    return 0
+  fi
+  IFS='|' read -r kind group reason <<< "${line}"
+
+  if [[ ! "${kind}" =~ ${kind_or_glob} ]]; then
+    problems+=("${at}: not a kind name or a glob of one: '${kind}'")
+  fi
+  if [[ ! "${group}" =~ ${group_or_glob} ]]; then
+    problems+=("${at}: not an API group or a glob of one: '${group}'")
+  fi
+  if [[ -z "${kind//[*?]/}" && -z "${group//[*?]/}" ]]; then
+    problems+=("${at}: would exclude every kind: ${kind}|${group}")
+  fi
+  if [[ -z "${reason}" ]]; then
+    problems+=("${at}: no reason given for ${kind}|${group}")
+  fi
+  if decided_by_clean_up "${kind}" "${group}"; then
+    problems+=("${at}: ${kind} is decided by clean up itself and cannot be named here")
+  fi
+  said="${kind}|${group}"
+}
+
+# One line of a resources file: where it is, then the line
+check_resource_line() {
+  local at="$1"
+  local line="$2"
+  local separators="${line//[^|]/}"
+  local kind group how value reason
+
+  if [[ ${#separators} -ne 4 ]]; then
+    problems+=("${at}: not <kind>|<api group>|<how>|<value>|<reason>: ${line}")
+    return 0
+  fi
+  IFS='|' read -r kind group how value reason <<< "${line}"
+
+  if [[ ! "${kind}" =~ ${kind_name} ]]; then
+    problems+=("${at}: not a kind name: '${kind}'")
+  fi
+  if [[ ! "${group}" =~ ${group_name} ]]; then
+    problems+=("${at}: not an API group: '${group}'")
+  fi
+  case "${how}" in
+    name)
+      if [[ ! "${value}" =~ ${name_or_glob} ]]; then
+        problems+=("${at}: not a name or a glob of one: '${value}'")
+      fi
+      ;;
+    type)
+      if [[ "${kind}|${group}" != "Secret|" ]]; then
+        problems+=("${at}: only a Secret has a type to go by, not ${kind}")
+      elif [[ ! "${value}" =~ ${secret_type} ]]; then
+        problems+=("${at}: not a Secret type: '${value}'")
+      fi
+      ;;
+    label)
+      if [[ ! "${value}" =~ ${label_or_pair} ]]; then
+        problems+=("${at}: not a label key or key=value: '${value}'")
+      fi
+      ;;
+    annotation)
+      if [[ ! "${value}" =~ ${annotation_key} ]]; then
+        problems+=("${at}: not an annotation key: '${value}'")
+      fi
+      ;;
+    *)
+      problems+=("${at}: not name, type, label or annotation: '${how}'")
+      ;;
+  esac
+  if [[ -z "${reason}" ]]; then
+    problems+=("${at}: no reason given for ${kind} ${how} ${value}")
+  fi
+  said="${kind}|${group}|${how}|${value}"
+}
+
+# Every file of one dir: what is in it, the dir, and the check for a line
+check_dir() {
+  local what="$1"
+  local dir="$2"
+  local check_line="$3"
+
+  if [[ ! -d "${dir}" ]]; then
+    problems+=("The dir of ${what} does not exist: ${dir}")
+    return 0
+  fi
+
+  local files file name number line at
+  shopt -s nullglob
+  files=("${dir}"/*.txt)
+  shopt -u nullglob
+  if [[ ${#files[@]} -eq 0 ]]; then
+    problems+=("The dir of ${what} holds no .txt file: ${dir}")
+    return 0
+  fi
+
+  local -A said_at=()
+  for file in "${files[@]}"; do
+    files_read=$((files_read + 1))
+    name="${file##*/}"
+    number=0
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+      number=$((number + 1))
+      [[ -n "${line}" && "${line}" != "#"* ]] || continue
+      lines_read=$((lines_read + 1))
+      at="${dir##*/}/${name} line ${number}"
+
+      said=""
+      "${check_line}" "${at}" "${line}"
+      [[ -n "${said}" ]] || continue
+      if [[ -n "${said_at["${said}"]:-}" ]]; then
+        problems+=("${at}: already said at ${said_at["${said}"]}: ${said}")
+      else
+        said_at["${said}"]="${at}"
+      fi
+    done < "${file}"
+  done
+}
+
+check_dir "kinds clean up never looks at" "$(clean_up_excluded_kinds_dir)" check_kind_line
+check_dir "resources clean up never removes" "$(clean_up_excluded_resources_dir)" check_resource_line
+
+if [[ ${#problems[@]} -gt 0 ]]; then
+  message="Problems in the files naming what clean up never touches: ${#problems[@]}"
+  for problem in "${problems[@]}"; do
+    message+=$'\n'"  - ${problem}"
+  done
+  notify-error "${message}"
+  exit "${EXIT_CLEAN_UP_EXCLUSIONS_INVALID}"
+fi
+
+log "Validated ${files_read} file(s) with ${lines_read} line(s) naming what clean up never touches"

@@ -76,7 +76,7 @@ stage_job() {
   stage_job prerequisite prerequisite-job-migrate.yaml migrate
   rm "${NEW_JOBS}"
   run apply-jobs prerequisite
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"No baseline to tell which prerequisite jobs are new, record-baseline has to run first"* ]]
   [ ! -f "${K_LOG}" ]
 }
@@ -98,7 +98,7 @@ stage_job() {
   stage_job prerequisite prerequisite-job-migrate.yaml migrate
   cluster_fails apply
   run apply-jobs prerequisite
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 56 ]
   [[ "$output" == *"Applying the prerequisite jobs failed"* ]]
   run grep -- "^get " "${K_LOG}"
   [ "$status" -eq 1 ]
@@ -121,7 +121,7 @@ stage_job() {
   [ "$status" -eq 0 ]
   [ "$(grep -c -- "^get -f" "${K_LOG}")" -eq 4 ]
   [ "$(sed -n 1p "${SENT}")" = "INFO: Waiting for 1 prerequisite job(s): migrate" ]
-  [[ "$(sed -n 2p "${SENT}")" =~ ^INFO:\ Prior\ message\ repeated\ 2\ times\ over\ [0-9]+s$ ]]
+  [[ "$(sed -n 2p "${SENT}")" =~ ^INFO:\ Prior\ message\ repeated\ 2\ times\ over\ [0-9]+\ seconds?$ ]]
   [ "$(sed -n 3p "${SENT}")" = "INFO: The prerequisite jobs have finished: 1 waited for" ]
   [ "$(wc -l < "${SENT}")" -eq 3 ]
 }
@@ -171,8 +171,8 @@ INFO: The prerequisite jobs have finished: 2 waited for" ]
   job_ends "${PREREQUISITE}/prerequisite-job-first.yaml" Complete
   run apply-jobs prerequisite
   [ "$status" -eq 62 ]
-  [[ "$output" == *"INFO: Gave up waiting for the prerequisite jobs after 0s"* ]]
-  [[ "$output" == *"ERROR: The prerequisite jobs did not all finish within 0s, still running: second"* ]]
+  [[ "$output" == *"INFO: Gave up waiting for the prerequisite jobs after 0 seconds"* ]]
+  [[ "$output" == *"ERROR: The prerequisite jobs did not all finish within 0 seconds, still running: second"* ]]
 }
 
 @test "apply-jobs says a Job that is gone from the cluster cannot be told, and waits for it no longer" {
@@ -188,7 +188,7 @@ INFO: The prerequisite jobs have finished: 2 waited for" ]
   stage_job prerequisite prerequisite-job-migrate.yaml migrate
   cluster_fails get
   run apply-jobs prerequisite
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 57 ]
   [[ "$output" == *"ERROR: Could not ask the cluster about prerequisite job migrate: Error from server (Forbidden)"* ]]
 }
 
@@ -203,7 +203,7 @@ INFO: The prerequisite jobs have finished: 2 waited for" ]
   run apply-jobs prerequisite
   [ "$status" -eq 0 ]
   [ "$(tr '\n' ' ' < "${TEST_RUN_BASE}/work/sleeps.log")" = "5 5 5 5 5 5 5 5 5 5 5 5 10 10 10 10 10 10 20 20 20 40 40 40 40 " ]
-  grep -qxF "INFO: Prior message repeated 24 times over 340s" "${SENT}"
+  grep -qxF "INFO: Prior message repeated 24 times over 340 seconds" "${SENT}"
 }
 
 @test "apply-jobs takes its fastest pause, how long before it doubles and how many times from the environment" {
@@ -229,7 +229,7 @@ INFO: The prerequisite jobs have finished: 2 waited for" ]
   run apply-jobs prerequisite
   [ "$status" -eq 62 ]
   [ "$(tr '\n' ' ' < "${TEST_RUN_BASE}/work/sleeps.log")" = "5 5 2 " ]
-  [[ "$output" == *"did not all finish within 12s"* ]]
+  [[ "$output" == *"did not all finish within 12 seconds"* ]]
 }
 
 # Which Jobs are waited for
@@ -334,8 +334,8 @@ INFO: The postdeploy jobs have finished: 1 waited for" ]
   [ ! -e "${SENT}" ]
 }
 
-@test "apply-jobs waits for no postdeploy Job that does not say otherwise when POSTDEPLOY_JOB_WAIT is false, and still applies them" {
-  export POSTDEPLOY_JOB_WAIT=false
+@test "apply-jobs waits for no postdeploy Job that does not say otherwise when POST_DEPLOY_JOB_WAIT is false, and still applies them" {
+  export POST_DEPLOY_JOB_WAIT=false
   stage_job postdeploy postdeploy-job-announce.yaml announce
   stage_job postdeploy postdeploy-job-warm.yaml warm
   job_ends "${POSTDEPLOY}/postdeploy-job-announce.yaml" Failed
@@ -344,8 +344,8 @@ INFO: The postdeploy jobs have finished: 1 waited for" ]
   grep -qxF -- "apply --server-side --field-manager=kaptain/env/run-test-env -R -f ${POSTDEPLOY}" "${K_LOG}"
   run grep -- "^get " "${K_LOG}"
   [ "$status" -eq 1 ]
-  grep -qF "POSTDEPLOY_JOB_WAIT is false and Job announce is not annotated kaptain.org/postdeploy-job-wait: \"true\", not waiting for it" "${TEST_RUN_BASE}/work/container.log"
-  grep -qF "POSTDEPLOY_JOB_WAIT is false and Job warm is not annotated kaptain.org/postdeploy-job-wait: \"true\", not waiting for it" "${TEST_RUN_BASE}/work/container.log"
+  grep -qF "POST_DEPLOY_JOB_WAIT is false and Job announce is not annotated kaptain.org/postdeploy-job-wait: \"true\", not waiting for it" "${TEST_RUN_BASE}/work/container.log"
+  grep -qF "POST_DEPLOY_JOB_WAIT is false and Job warm is not annotated kaptain.org/postdeploy-job-wait: \"true\", not waiting for it" "${TEST_RUN_BASE}/work/container.log"
   [ ! -e "${SENT}" ]
 }
 
@@ -365,8 +365,8 @@ INFO: The prerequisite jobs have finished: 1 waited for" ]
   [ "$status" -eq 1 ]
 }
 
-@test "apply-jobs fails on a failed postdeploy Job annotated true even when POSTDEPLOY_JOB_WAIT is false" {
-  export POSTDEPLOY_JOB_WAIT=false
+@test "apply-jobs fails on a failed postdeploy Job annotated true even when POST_DEPLOY_JOB_WAIT is false" {
+  export POST_DEPLOY_JOB_WAIT=false
   stage_job postdeploy postdeploy-job-bad.yaml bad
   JOB_WAIT=true stage_job postdeploy postdeploy-job-good.yaml good
   job_ends "${POSTDEPLOY}/postdeploy-job-bad.yaml" Failed
@@ -391,7 +391,7 @@ INFO: The prerequisite jobs have finished: 1 waited for" ]
   run apply-jobs postdeploy
   [ "$status" -eq 61 ]
   unset PREREQUISITE_JOB_WAIT
-  export POSTDEPLOY_JOB_WAIT=false
+  export POST_DEPLOY_JOB_WAIT=false
   stage_job prerequisite prerequisite-job-migrate.yaml migrate
   job_ends "${PREREQUISITE}/prerequisite-job-migrate.yaml" Failed
   run apply-jobs prerequisite

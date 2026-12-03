@@ -8,9 +8,9 @@
 # Run-platform images only (ENVIRONMENT_TYPE=meta-env). Needs only the
 # environment passphrase mounted where a deploy would find it, and a directory
 # holding no manifests mounted at /kd/bootstrap for the output. Runs the same preparation
-# as a deploy (prepare, decrypt, assemble, split) and copies the run-platform's
-# own set into the output. Everything else stays in the container's work dir
-# and goes with it.
+# as a deploy (prepare, decrypt, assemble, checksum, split) and copies the
+# run-platform's own set into the output. Everything else stays in the
+# container's work dir and goes with it.
 #
 # The own set is taken from its folder in work/manifests, the complete tree,
 # where it is whole: its Namespace is there, and the first apply by hand needs
@@ -81,6 +81,9 @@ decrypt-secrets
 # shellcheck disable=SC2154 # TOKEN_NAME_STYLE set by environment build process
 "${SCRIPT_DIR}/plugins/token-name-validators/${TOKEN_NAME_STYLE}" "${work}/decrypted"
 assemble-secrets
+# The names a deploy would give its Secrets, so that the first deploy finds
+# what was applied by hand to be what it would have applied itself
+checksum-secrets
 split-manifests
 
 # shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment

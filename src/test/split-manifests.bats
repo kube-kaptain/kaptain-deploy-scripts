@@ -179,14 +179,14 @@ files_in() {
   write_child_manifest run-env-a
   mark_child run-env-a
   mkdir -p "${WORK}/${SELF_NAME}/nested" "${WORK}/app-one/nested/deeper" "${WORK}/run-env-a/nested"
-  printf 'kind: ConfigMap\n' > "${WORK}/${SELF_NAME}/nested/own.yaml"
-  printf 'kind: ConfigMap\n' > "${WORK}/app-one/nested/deeper/buried.yaml"
-  printf 'kind: ConfigMap\n' > "${WORK}/run-env-a/nested/child.yaml"
+  printf 'kind: ConfigMap\n' > "${WORK}/${SELF_NAME}/nested/configmap-own.yaml"
+  printf 'kind: ConfigMap\n' > "${WORK}/app-one/nested/deeper/configmap-buried.yaml"
+  printf 'kind: ConfigMap\n' > "${WORK}/run-env-a/nested/configmap-child.yaml"
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${SELF}/nested/own.yaml" ]
-  [ -f "${DEPLOY}/app-one/nested/deeper/buried.yaml" ]
-  [ -f "${SEED}/run-env-a/nested/child.yaml" ]
+  [ -f "${SELF}/nested/configmap-own.yaml" ]
+  [ -f "${DEPLOY}/app-one/nested/deeper/configmap-buried.yaml" ]
+  [ -f "${SEED}/run-env-a/nested/configmap-child.yaml" ]
 }
 
 @test "split-manifests copies file contents unchanged" {
@@ -225,7 +225,7 @@ files_in() {
   write_child_manifest app-one
   printf 'finder\n' > "${WORK}/.DS_Store"
   mkdir -p "${WORK}/.hidden"
-  printf 'kind: ConfigMap\n' > "${WORK}/.hidden/unvalidated.yaml"
+  printf 'kind: ConfigMap\n' > "${WORK}/.hidden/configmap-unvalidated.yaml"
   run split-manifests
   [ "$status" -eq 0 ]
   [ -f "${DEPLOY}/app-one/configmap.yaml" ]
@@ -289,30 +289,30 @@ ROLE_BINDINGS="work/child-role-binding"
   write_child_manifest run-env-a
   mark_child run-env-a
   write_namespace "${WORK}/run-env-a/namespace.yaml" run-env-a
-  write_namespace "${WORK}/shared-namespace.yaml" shared
+  write_namespace "${WORK}/namespace-shared.yaml" shared
   run split-manifests
   [ "$status" -eq 0 ]
   [ -f "${WORK}/run-env-a/namespace.yaml" ]
-  [ -f "${WORK}/shared-namespace.yaml" ]
+  [ -f "${WORK}/namespace-shared.yaml" ]
 }
 
 @test "split-manifests knows a Namespace by its kind, whatever the file is called and however deep it is" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest app-one
-  write_namespace "${WORK}/app-one/nested/somewhere-to-live.yaml" app-one-space
+  write_namespace "${WORK}/app-one/nested/kind-only-inside-somewhere-to-live.yaml" app-one-space
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/app-one/nested/somewhere-to-live.yaml" ]
-  [ ! -e "${DEPLOY}/app-one/nested/somewhere-to-live.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/app-one/nested/kind-only-inside-somewhere-to-live.yaml" ]
+  [ ! -e "${DEPLOY}/app-one/nested/kind-only-inside-somewhere-to-live.yaml" ]
 }
 
 @test "split-manifests puts a Namespace at the top of the tree in the namespaces stage" {
   write_child_manifest "${SELF_NAME}"
-  write_namespace "${WORK}/shared-namespace.yaml" shared
+  write_namespace "${WORK}/namespace-shared.yaml" shared
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/shared-namespace.yaml" ]
-  [ ! -e "${DEPLOY}/shared-namespace.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/namespace-shared.yaml" ]
+  [ ! -e "${DEPLOY}/namespace-shared.yaml" ]
 }
 
 @test "split-manifests puts an environment's Namespaces in the namespaces stage too" {
@@ -360,12 +360,12 @@ ROLE_BINDINGS="work/child-role-binding"
   mark_child run-env-a
   write_namespace "${WORK}/run-env-a/namespace.yaml" run-env-a
   write_namespace "${WORK}/run-env-b/namespace.yaml" run-env-b
-  write_namespace "${WORK}/run-env-b/nested/another.yaml" run-env-b-extra
+  write_namespace "${WORK}/run-env-b/nested/namespace-another.yaml" run-env-b-extra
   run split-manifests
   [ "$status" -eq 0 ]
   cmp "${WORK}/run-env-a/namespace.yaml" "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/run-env-a/namespace.yaml"
   cmp "${WORK}/run-env-b/namespace.yaml" "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/run-env-b/namespace.yaml"
-  cmp "${WORK}/run-env-b/nested/another.yaml" "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/run-env-b/nested/another.yaml"
+  cmp "${WORK}/run-env-b/nested/namespace-another.yaml" "${TEST_RUN_BASE}/${NAMESPACES_STAGE}/run-env-b/nested/namespace-another.yaml"
   [ "$(files_in "${TEST_RUN_BASE}/${NAMESPACES_STAGE}" | wc -l)" -eq 3 ]
 }
 
@@ -383,42 +383,42 @@ CRDS_STAGE="work/stages/crds"
 @test "split-manifests puts a CRD in the crds stage, not in the deploy stage, and leaves it in the tree" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest app-one
-  write_crd "${WORK}/app-one/widget-crd.yaml" widgets.example.com
+  write_crd "${WORK}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
   run split-manifests
   [ "$status" -eq 0 ]
-  cmp "${WORK}/app-one/widget-crd.yaml" "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/widget-crd.yaml"
-  [ ! -e "${DEPLOY}/app-one/widget-crd.yaml" ]
+  cmp "${WORK}/app-one/customresourcedefinition-widget.yaml" "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/customresourcedefinition-widget.yaml"
+  [ ! -e "${DEPLOY}/app-one/customresourcedefinition-widget.yaml" ]
   [ -f "${DEPLOY}/app-one/configmap.yaml" ]
 }
 
 @test "split-manifests knows a CRD by its kind, whatever the file is called and however deep it is" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest app-one
-  write_crd "${WORK}/app-one/nested/definitions/things.yaml" things.example.com
+  write_crd "${WORK}/app-one/nested/definitions/kind-only-inside-things.yaml" things.example.com
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/nested/definitions/things.yaml" ]
-  [ ! -e "${DEPLOY}/app-one/nested/definitions/things.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/nested/definitions/kind-only-inside-things.yaml" ]
+  [ ! -e "${DEPLOY}/app-one/nested/definitions/kind-only-inside-things.yaml" ]
 }
 
 @test "split-manifests puts a CRD at the top of the tree in the crds stage" {
   write_child_manifest "${SELF_NAME}"
-  write_crd "${WORK}/widget-crd.yaml" widgets.example.com
+  write_crd "${WORK}/customresourcedefinition-widget.yaml" widgets.example.com
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/widget-crd.yaml" ]
-  [ ! -e "${DEPLOY}/widget-crd.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/customresourcedefinition-widget.yaml" ]
+  [ ! -e "${DEPLOY}/customresourcedefinition-widget.yaml" ]
 }
 
 @test "split-manifests puts an environment's CRDs in the crds stage too, for validation to refuse" {
   export ENVIRONMENT_TYPE="env"
   export ENVIRONMENT="run-env-a"
   write_child_manifest app-one
-  write_crd "${WORK}/app-one/widget-crd.yaml" widgets.example.com
+  write_crd "${WORK}/app-one/customresourcedefinition-widget.yaml" widgets.example.com
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/widget-crd.yaml" ]
-  [ ! -e "${DEPLOY}/app-one/widget-crd.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${CRDS_STAGE}/app-one/customresourcedefinition-widget.yaml" ]
+  [ ! -e "${DEPLOY}/app-one/customresourcedefinition-widget.yaml" ]
 }
 
 @test "split-manifests leaves no crds stage behind when there are no CRDs" {
@@ -460,11 +460,11 @@ CRDS_STAGE="work/stages/crds"
 @test "split-manifests knows that role binding by its namespace, whatever the file is called" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest run-env-a
-  write_role_binding "${WORK}/run-env-a/rbac/let-me-in.yaml" run-env-a
+  write_role_binding "${WORK}/run-env-a/rbac/kind-only-inside-let-me-in.yaml" run-env-a
   run split-manifests
   [ "$status" -eq 0 ]
-  [ -f "${TEST_RUN_BASE}/${ROLE_BINDINGS}/run-env-a/rbac/let-me-in.yaml" ]
-  [ ! -e "${WORK}/run-env-a/rbac/let-me-in.yaml" ]
+  [ -f "${TEST_RUN_BASE}/${ROLE_BINDINGS}/run-env-a/rbac/kind-only-inside-let-me-in.yaml" ]
+  [ ! -e "${WORK}/run-env-a/rbac/kind-only-inside-let-me-in.yaml" ]
 }
 
 @test "split-manifests only takes that role binding out of a run-* folder, a child environment's" {
@@ -529,7 +529,7 @@ CRDS_STAGE="work/stages/crds"
   run split-manifests
   [ "$status" -eq 0 ]
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run in this container, refusing to run it again: ${SELF} exists"* ]]
 }
 
@@ -594,17 +594,111 @@ write_lineage_data() {
   [ "$status" -eq 1 ]
 }
 
+# Prerequisite and postdeploy jobs are part of the one split
+
+# A Job in the tree that needs nothing, or only the one ConfigMap named
+write_job() {
+  local file="${WORK}/$1"
+  local config="${2:-}"
+  mkdir -p "$(dirname "${file}")"
+  printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: %s\nspec:\n  template:\n    spec:\n      containers:\n        - name: main\n          image: example.org/thing:1.0.0\n' \
+    "$(basename "$1" .yaml)" > "${file}"
+  if [[ -n "${config}" ]]; then
+    printf '          envFrom:\n            - configMapRef:\n                name: %s\n' "${config}" >> "${file}"
+  fi
+}
+
+@test "split-manifests stages the prerequisite jobs, with what they need, and the postdeploy jobs by itself" {
+  export ENVIRONMENT_TYPE="env"
+  export ENVIRONMENT="run-env-a"
+  write_child_manifest app-one
+  write_job app-one/prerequisite-job-migrate.yaml app-one
+  write_job app-one/postdeploy-job-announce.yaml
+  write_job app-one/job-ordinary.yaml
+  run split-manifests
+  [ "$status" -eq 0 ]
+  [ -f "${STAGES}/prerequisite/app-one/prerequisite-job-migrate.yaml" ]
+  [ -f "${STAGES}/prerequisite/app-one/configmap.yaml" ]
+  [ -f "${STAGES}/postdeploy/app-one/postdeploy-job-announce.yaml" ]
+  [ "$(files_in "${DEPLOY}")" = "./app-one/job-ordinary.yaml" ]
+  [ -f "${WORK}/app-one/prerequisite-job-migrate.yaml" ]
+}
+
+@test "split-manifests stages the jobs of a child that is applied in place on a run-platform" {
+  write_child_manifest "${SELF_NAME}"
+  write_child_manifest run-env-a
+  write_job run-env-a/prerequisite-job-migrate.yaml
+  write_job run-env-a/postdeploy-job-announce.yaml
+  run split-manifests
+  [ "$status" -eq 0 ]
+  [ -f "${STAGES}/prerequisite/run-env-a/prerequisite-job-migrate.yaml" ]
+  [ -f "${STAGES}/postdeploy/run-env-a/postdeploy-job-announce.yaml" ]
+}
+
+@test "split-manifests fails on a prerequisite or postdeploy job in the run-platform's own set, changing nothing" {
+  write_child_manifest "${SELF_NAME}"
+  write_job "${SELF_NAME}/prerequisite-job-migrate.yaml"
+  write_job "${SELF_NAME}/nested/postdeploy-job-announce.yaml"
+  local before
+  before=$(files_in "${WORK}")
+  run split-manifests
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"Prerequisite and postdeploy jobs in a set that is compared and reapplied: 2"* ]]
+  [[ "$output" == *"  - ${SELF_NAME}/nested/postdeploy-job-announce.yaml"* ]]
+  [[ "$output" == *"  - ${SELF_NAME}/prerequisite-job-migrate.yaml"* ]]
+  [ "$(files_in "${WORK}")" = "${before}" ]
+  [ ! -e "${SELF}" ]
+  [ ! -e "${STAGES}" ]
+}
+
+@test "split-manifests fails on a prerequisite or postdeploy job in a seed-and-compare child, changing nothing" {
+  write_child_manifest "${SELF_NAME}"
+  write_child_manifest run-env-a
+  mark_child run-env-a
+  write_job run-env-a/postdeploy-job-announce.yaml
+  run split-manifests
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"  - run-env-a/postdeploy-job-announce.yaml"* ]]
+  [ -f "${WORK}/run-env-a/${MARKER_NAME}" ]
+  [ ! -e "${SEED}" ]
+  [ ! -e "${STAGES}" ]
+}
+
+@test "split-manifests leaves any other job in the run-platform's own set or a seed-and-compare child as a manifest of that set" {
+  write_child_manifest "${SELF_NAME}"
+  write_job "${SELF_NAME}/job-ordinary.yaml"
+  write_child_manifest run-env-a
+  mark_child run-env-a
+  write_job run-env-a/job-ordinary.yaml
+  run split-manifests
+  [ "$status" -eq 0 ]
+  [ -f "${SELF}/job-ordinary.yaml" ]
+  [ -f "${SEED}/run-env-a/job-ordinary.yaml" ]
+  [ ! -e "${STAGES}/prerequisite" ]
+  [ ! -e "${STAGES}/postdeploy" ]
+}
+
+@test "split-manifests fails when a file named as a prerequisite job is not a Job" {
+  export ENVIRONMENT_TYPE="env"
+  export ENVIRONMENT="run-env-a"
+  write_child_manifest app-one
+  cp "${WORK}/app-one/configmap.yaml" "${WORK}/app-one/prerequisite-job-sneaky.yaml"
+  run split-manifests
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"Named as a prerequisite job but it is not a Job (ConfigMap): app-one/prerequisite-job-sneaky.yaml"* ]]
+}
+
 @test "split-manifests refuses when the stages dir is already there, changing nothing" {
   write_child_manifest "${SELF_NAME}"
   write_child_manifest app-one
   write_child_manifest run-env-a
   mark_child run-env-a
   mkdir -p "${DEPLOY}/app-gone"
-  printf 'kind: ConfigMap\n' > "${DEPLOY}/app-gone/stale.yaml"
+  printf 'kind: ConfigMap\n' > "${DEPLOY}/app-gone/configmap-stale.yaml"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
-  [ -f "${DEPLOY}/app-gone/stale.yaml" ]
+  [ -f "${DEPLOY}/app-gone/configmap-stale.yaml" ]
   [ ! -e "${DEPLOY}/app-one" ]
   [ -f "${WORK}/run-env-a/${MARKER_NAME}" ]
   [ ! -e "${SELF}" ]
@@ -615,7 +709,7 @@ write_lineage_data() {
   write_child_manifest "${SELF_NAME}"
   mkdir -p "${SELF}"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
   [ ! -e "${STAGES}" ]
 }
@@ -624,7 +718,7 @@ write_lineage_data() {
   write_child_manifest "${SELF_NAME}"
   mkdir -p "${SEED}"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
   [ ! -e "${STAGES}" ]
 }
@@ -633,7 +727,7 @@ write_lineage_data() {
   write_child_manifest "${SELF_NAME}"
   mkdir -p "${TEST_RUN_BASE}/work/child-role-binding"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Split has already run"* ]]
   [ ! -e "${STAGES}" ]
 }
@@ -644,7 +738,7 @@ write_lineage_data() {
   write_child_manifest run-env-a
   mark_child run-env-a
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 51 ]
   [[ "$output" == *"Run-platform's own set does not exist: ${SELF_NAME}"* ]]
   [ -f "${WORK}/run-env-a/${MARKER_NAME}" ]
   [ ! -e "${SELF}" ]
@@ -706,7 +800,7 @@ write_lineage_data() {
   write_child_manifest run-env-a
   mark_child run-env-a
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 51 ]
   [[ "$output" == *"Seed-and-compare marker in a env deploy: run-env-a/${MARKER_NAME}"* ]]
   [[ "$output" == *"Only a run-platform (meta-env) deploy holds seed-and-compare sets"* ]]
   [ -f "${WORK}/run-env-a/${MARKER_NAME}" ]
@@ -725,6 +819,6 @@ write_lineage_data() {
 @test "split-manifests fails if the work dir is missing" {
   rm -rf "${WORK}"
   run split-manifests
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 42 ]
   [[ "$output" == *"Manifests work directory does not exist"* ]]
 }

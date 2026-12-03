@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
-# Apply a file or a dir the same way a deploy does.
+# Apply a file or a dir the same way a deploy does. Anything after the path
+# goes to kubectl as it is: -o json, say, to be given the object as applied.
+#
+# Usage: apply <path> [kubectl arguments]
 set -euo pipefail
 
-exec k apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" -R -f "$1"
+exec k apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" -R -f "$1" "${@:2}"

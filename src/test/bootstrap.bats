@@ -52,6 +52,22 @@ teardown() {
   [[ "$output" == *"plain text"* ]]
 }
 
+@test "bootstrap names a Secret the build left marked for its checksum, as a deploy would" {
+  yq -i '.metadata.name = "my-app-secret-checksum"' "${MANIFESTS}/${SELF_NAME}/secret.template.yaml"
+  run bootstrap
+  [ "$status" -eq 0 ]
+  [[ "$(yq '.metadata.name' "${OUT}/secret.yaml")" =~ ^my-app-[a-z2-7]{5}$ ]]
+}
+
+@test "bootstrap fails on a Secret it cannot name for its checksum, writing nothing" {
+  # Marked, and a checksum length longer than a hash is
+  export RESOURCE_CHECKSUM_LENGTH=60
+  yq -i '.metadata.name = "my-app-secret-checksum"' "${MANIFESTS}/${SELF_NAME}/secret.template.yaml"
+  run bootstrap
+  [ "$status" -eq 69 ]
+  [ -z "$(ls -A "${OUT}")" ]
+}
+
 @test "bootstrap writes the run-platform's own Namespace to the output, though a deploy moves it out of self" {
   printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n' "${SELF_NAME}" > "${MANIFESTS}/${SELF_NAME}/namespace.yaml"
   run bootstrap

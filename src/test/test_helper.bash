@@ -48,6 +48,11 @@ install_mock_k() {
 
   cat > "${TEST_MOCK_BIN}/k-standard" << 'MOCK'
 #!/usr/bin/env bash
+# As the real k does before it runs anything: its audit file, written into a
+# dir it takes to be there and does not look for. init makes that dir, so a
+# step that calls k before its entry point has called init fails here as it
+# would in a pod.
+echo "$*" > "${RUN_BASE_PATH}/work/audit/kubectl/mock-k" || exit 1
 echo "$@" >> "${RUN_BASE_PATH}/work/k-commands.log"
 
 # Discovery: one file per served group/version, 404 for anything else

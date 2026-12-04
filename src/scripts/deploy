@@ -295,6 +295,10 @@ export NOTIFY_THREAD_KEY="${NOTIFY_THREAD_KEY:-${ENVIRONMENT}-${VERSION}}"
 start_timestamp=$(human_timestamp)
 start_seconds=$(date -u '+%s')
 
+# The dirs every step assumes are there, k above all, before anything else: the
+# claim further down is the first to ask the cluster anything
+run init
+
 # Before the first message, which opens the chat thread
 validate-notify
 
@@ -312,7 +316,6 @@ validate-environment
 base="${RUN_BASE_PATH:-/kd}"
 work="${base}/work"
 decrypted="${work}/decrypted"
-audit="${work}/audit"
 
 # The environment's name is known good from here, so this deploy claims it:
 # two deploys of one environment never run at once. claim-deploy waits for one
@@ -351,11 +354,7 @@ if ! validate_token_styles; then
   fails_with "${EXIT_INTERNAL}"
 fi
 
-log "Initialising structure..."
-mkdir -p "${work}/manifests"
-mkdir -p "${decrypted}"
-mkdir -p "${audit}"
-mkdir -p "${audit}/kubectl"  # Optimise 'k' process
+# What is in the work dir before anything is prepared in it
 find "${work}"
 
 change_phase "Preparing manifests"

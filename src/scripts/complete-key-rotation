@@ -115,7 +115,7 @@ mkdir "${key_dir}/secret"
 # What a deploy that got as far as these left behind, which the steps below
 # would trip over or mix in
 rm -rf "${work}/manifests" "${work}/decrypted" "${self_dir}" "${work}/seed" "${work}/stages" "${work}/child-role-binding" "${outcome}"
-mkdir -p "${work}/manifests" "${work}/decrypted" "${work}/audit/kubectl"
+init
 
 log "Building our own manifests with the key entered..."
 prepare-manifests

@@ -942,6 +942,19 @@ MOCK
 
 # The state it records in the cluster
 
+@test "deploy has its work dirs in place before the first thing that asks the cluster anything: the real claim reads the deploy state and takes it" {
+  # The real claim-deploy, where every other test here has a stand-in. It is
+  # the first step to call k, which fails if its audit dir is not there yet.
+  rm "${TEST_MOCK_BIN}/claim-deploy"
+  export HOSTNAME="run-test-env-this1"
+  run deploy
+  [ "$status" -eq 0 ]
+  grep -q '^patch configmap run-test-env-deploy-state --type merge -p .*"state":"deploying".*"holder":"run-test-env-this1"' "${TEST_RUN_BASE}/work/k-commands.log"
+  # What the claim logs when it cannot read, make or write it
+  run grep -F "the deploy state" "${TEST_RUN_BASE}/work/container.log"
+  [ "$status" -eq 1 ]
+}
+
 @test "deploy claims the deploy first, then records each phase as it begins with the lock it is in, and the end, in that order" {
   run deploy
   [ "$status" -eq 0 ]

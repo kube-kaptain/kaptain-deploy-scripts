@@ -10,6 +10,7 @@ setup() {
   setup_test_dirs
   install_mock_k
   install_mock_notify
+  mkdir -p "${TEST_RUN_BASE}/work/audit/kubectl"
 }
 
 teardown() {

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# The set up every entry point does before anything else: deploy, bootstrap,
+# complete-key-rotation, and whatever comes to be run first in a container
+# after them.
+#
+# The steps they call, and k above all, assume their dirs are there and do not
+# look. k is called too often to check each time whether it has somewhere to
+# write its audit file: it writes, and fails if it cannot. So that the dirs are
+# there is settled here, once, and an entry point that calls this first cannot
+# get it wrong.
+#
+#   work/manifests       the complete tree, as prepare-manifests copies it in
+#   work/decrypted       the decrypted secret values
+#   work/audit           what each step keeps of what it did
+#   work/audit/kubectl   one file for every call of k
+#
+# A step that keeps a dir of its own still makes it itself. This is for what
+# has to be there before any of them runs.
+#
+# Safe to run again: what is already there is left as it is.
+set -euo pipefail
+
+work="${RUN_BASE_PATH:-/kd}/work"
+
+log "Initialising structure..."
+mkdir -p "${work}/manifests" "${work}/decrypted" "${work}/audit/kubectl"

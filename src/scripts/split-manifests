@@ -157,7 +157,9 @@ fi
 # off the set as it is reached, so nothing is carried between entries.
 #
 # Top-level dot files and dot dirs are not matched by the glob and are not
-# copied. Validation ignores them too, so nothing unvalidated is applied.
+# copied. validate-manifests, which runs next, refuses a dot file or a dot dir
+# anywhere in the tree, so one further down that is copied with its set fails
+# the deploy before anything of the set is applied.
 mkdir -p "${deploy_dir}"
 
 shopt -s globstar nullglob

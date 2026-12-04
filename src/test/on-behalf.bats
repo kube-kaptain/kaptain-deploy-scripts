@@ -126,6 +126,30 @@ delegated() {
   [ ! -f "${K_LOG}" ]
 }
 
+@test "validate-on-behalf fails on a delegated dot file or dot dir, which kubectl would apply unvalidated" {
+  delegated run-alpha vendor-thing/clusterrole.yaml
+  delegated run-alpha vendor-thing/.clusterrole-old.yaml
+  delegated run-beta .hidden/clusterrole-one.yaml
+  delegated run-beta .hidden/clusterrole-two.yaml
+  run validate-on-behalf
+  [ "$status" -eq 51 ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "ERROR: Dot files and dot dirs delegated to this run-platform: 2
+kubectl reads a dot file or a dot dir like any other, so one could be applied without anyone meaning it to be. Remove them from the set:
+  - run-alpha/vendor-thing/.clusterrole-old.yaml
+  - run-beta/.hidden/ (with 2 files inside)" ]
+  [ ! -f "${K_LOG}" ]
+}
+
+@test "validate-on-behalf lists dot entries and files that are not .yaml together before failing" {
+  delegated run-alpha vendor-thing/clusterrole.yaml
+  delegated run-alpha vendor-thing/.clusterrole-old.yaml
+  cp "${ON_BEHALF}/run-alpha/vendor-thing/clusterrole.yaml" "${ON_BEHALF}/run-alpha/vendor-thing/sneaky.yml"
+  run validate-on-behalf
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"Dot files and dot dirs delegated to this run-platform: 1"* ]]
+  [[ "$output" == *"Files delegated to this run-platform that are not .yaml: 1"* ]]
+}
+
 # apply-on-behalf
 
 @test "apply-on-behalf does nothing when nothing has been delegated" {

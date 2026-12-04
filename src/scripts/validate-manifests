@@ -35,6 +35,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/manifest-set.bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/manifest-set.bash"
 
 base="${RUN_BASE_PATH:-/kd}"
 work_dir="${base}/work"
@@ -84,35 +86,37 @@ fi
 # seeded children included.
 log "Checking the set holds nothing but single-document .yaml files..."
 
-manifests=()
-rejected=()
-# Dot files and dot directories are skipped rather than rejected: globstar
-# without dotglob never matches them, so tool droppings cannot fail a deploy.
-for entry in "${manifests_dir}"/**/*; do
-  [[ -f "${entry}" ]] || continue
-
-  if [[ "${entry}" != *.yaml ]]; then
-    rejected+=("${entry#"${work_dir}/"}")
-    continue
-  fi
-
-  manifests+=("${entry}")
-done
+# What the tree may hold is one rule, in lib/manifest-set.bash, and it looks at
+# everything kubectl would read: nothing whose name begins with a dot, file or
+# dir, and no other file that does not end in .yaml. Both are listed in full
+# before failing.
+walk_manifest_set "${manifests_dir}" "${work_dir}"
+manifests=("${MANIFEST_SET_FILES[@]}")
 
 shopt -u globstar nullglob
+
+if [[ ${#MANIFEST_SET_DOT[@]} -gt 0 ]]; then
+  message="Dot files and dot dirs in the set: ${#MANIFEST_SET_DOT[@]}"
+  message+=$'\n'"${MANIFEST_SET_DOT_WHY}"
+  for entry in "${MANIFEST_SET_DOT[@]}"; do
+    message+=$'\n'"  - ${entry}"
+  done
+  notify-error "${message}"
+fi
 
 # kubectl reads .yaml, .yml and .json from a directory, and only in lowercase.
 # So a .yml is applied without ever being dry-run here, and a .YAML is silently
 # not applied at all. One spelling, enforced, and the silent case becomes loud.
-if [[ ${#rejected[@]} -gt 0 ]]; then
-  mapfile -t rejected < <(printf '%s\n' "${rejected[@]}" | sort)
-
-  message="Files in the set that are not .yaml: ${#rejected[@]}"
+if [[ ${#MANIFEST_SET_NOT_YAML[@]} -gt 0 ]]; then
+  message="Files in the set that are not .yaml: ${#MANIFEST_SET_NOT_YAML[@]}"
   message+=$'\n'"Rename them, or keep them out of the set:"
-  for entry in "${rejected[@]}"; do
+  for entry in "${MANIFEST_SET_NOT_YAML[@]}"; do
     message+=$'\n'"  - ${entry}"
   done
   notify-error "${message}"
+fi
+
+if [[ ${#MANIFEST_SET_DOT[@]} -gt 0 || ${#MANIFEST_SET_NOT_YAML[@]} -gt 0 ]]; then
   exit "${EXIT_MANIFEST_SET_INVALID}"
 fi
 

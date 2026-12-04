@@ -219,7 +219,7 @@ files_in() {
   [ "${placed}" -eq "${complete}" ]
 }
 
-@test "split-manifests does not copy top-level dot files or dot dirs, which validation ignores too" {
+@test "split-manifests does not copy top-level dot files or dot dirs, which validation then refuses" {
   export ENVIRONMENT_TYPE="env"
   export ENVIRONMENT="run-env-a"
   write_child_manifest app-one

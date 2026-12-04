@@ -574,11 +574,93 @@ ${REFUSED_PODS}
   [ ! -f "${TEST_RUN_BASE}/work/k-commands.log" ]
 }
 
-@test "validate-manifests ignores dot files and dot directories" {
+# Dot files and dot dirs: kubectl reads them like any other, so none may be in
+# the set, whatever it is and wherever it is
+
+DOT_WHY="kubectl reads a dot file or a dot dir like any other, so one could be applied without anyone meaning it to be. Remove them from the set:"
+
+@test "validate-manifests rejects a dot .yaml file nested in a set, which kubectl would apply" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app/configmap-settings.yaml" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app/.configmap-old.yaml" v1 ConfigMap
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "ERROR: Dot files and dot dirs in the set: 1
+${DOT_WHY}
+  - manifests/app/.configmap-old.yaml" ]
+}
+
+@test "validate-manifests rejects a dot dir once, saying how many files are inside it however deep" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  local number
+  for number in 1 2 3 4; do
+    write_manifest "${TEST_RUN_BASE}/work/manifests/app/.hidden/configmap-${number}.yaml" v1 ConfigMap
+  done
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app/.hidden/deeper/configmap-5.yaml" v1 ConfigMap
+  printf 'notes\n' > "${TEST_RUN_BASE}/work/manifests/app/.hidden/deeper/notes.txt"
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app/.hidden/.deeper-still/configmap-7.yaml" v1 ConfigMap
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "ERROR: Dot files and dot dirs in the set: 1
+${DOT_WHY}
+  - manifests/app/.hidden/ (with 7 files inside)" ]
+}
+
+@test "validate-manifests says 1 file, not 1 files, and 0 files for a dot dir with nothing in it" {
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app/.one/configmap.yaml" v1 ConfigMap
+  mkdir -p "${TEST_RUN_BASE}/work/manifests/app/.none"
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"  - manifests/app/.none/ (with 0 files inside)"* ]]
+  [[ "$output" == *"  - manifests/app/.one/ (with 1 file inside)"* ]]
+}
+
+@test "validate-manifests rejects dot files and dot dirs at the top of the set too" {
   cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
   printf 'finder\n' > "${TEST_RUN_BASE}/work/manifests/.DS_Store"
   mkdir -p "${TEST_RUN_BASE}/work/manifests/.hidden"
   printf 'notes\n' > "${TEST_RUN_BASE}/work/manifests/.hidden/scratch.txt"
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "ERROR: Dot files and dot dirs in the set: 2
+${DOT_WHY}
+  - manifests/.DS_Store
+  - manifests/.hidden/ (with 1 file inside)" ]
+}
+
+@test "validate-manifests lists a dot file as a dot file only, whatever it ends in" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  printf 'keep\n' > "${TEST_RUN_BASE}/work/manifests/.gitkeep"
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [[ "$output" == *"  - manifests/.gitkeep"* ]]
+  [[ "$output" != *"not .yaml"* ]]
+}
+
+@test "validate-manifests lists dot entries and files that are not .yaml together before failing" {
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app/.configmap-old.yaml" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app/sneaky.yml" v1 ConfigMap
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "ERROR: Dot files and dot dirs in the set: 1
+${DOT_WHY}
+  - manifests/app/.configmap-old.yaml
+ERROR: Files in the set that are not .yaml: 1
+Rename them, or keep them out of the set:
+  - manifests/app/sneaky.yml" ]
+}
+
+@test "validate-manifests rejects a dot file before asking the cluster anything" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app/.configmap-old.yaml" v1 ConfigMap
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [ ! -f "${TEST_RUN_BASE}/work/k-commands.log" ]
+}
+
+@test "validate-manifests does not take a dot in the middle of a name for a dot file" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  write_manifest "${TEST_RUN_BASE}/work/manifests/app.v2/configmap-settings.v2.yaml" v1 ConfigMap
   run validate-manifests
   [ "$status" -eq 0 ]
 }

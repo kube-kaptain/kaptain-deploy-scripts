@@ -42,10 +42,6 @@ workload() {
   fi
 
   case "${kind}" in
-    Pod)
-      printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\n  labels: %s\nspec:\n  containers:\n    - name: main\n      image: example.org/thing:1.0.0\n' \
-        "${name}" "${labels}" > "${file}"
-      ;;
     CronJob)
       printf 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: %s\nspec:\n  schedule: "0 3 * * *"\n  jobTemplate:\n    spec:\n      template:\n        metadata:\n          labels: %s\n        spec:\n          containers:\n            - name: main\n              image: example.org/thing:1.0.0\n' \
         "${name}" "${labels}" > "${file}"
@@ -73,7 +69,6 @@ config() {
   workload DaemonSet agent agent/daemonset.yaml
   workload Job migrate api/job-migrate.yaml
   workload CronJob nightly reports/cronjob-nightly.yaml
-  workload Pod probe pod-probe.yaml
   config api-config api/configmap.yaml
   run record-baseline
   [ "$status" -eq 0 ]
@@ -81,7 +76,6 @@ config() {
 DaemonSet|agent|agent/daemonset.yaml
 Deployment|api|api/deployment.yaml
 Job|migrate|api/job-migrate.yaml
-Pod|probe|pod-probe.yaml
 StatefulSet|db|db/statefulset.yaml" ]
 }
 
@@ -250,15 +244,6 @@ api-unknown|2" ]
   run record-baseline
   [ "$status" -eq 0 ]
   [ "$(<"${BASELINE}/restart-counts")" = "api-1|0" ]
-}
-
-@test "record-baseline takes a bare Pod to be its own pod, whatever its labels" {
-  workload Pod probe pod-probe.yaml none
-  live_pod probe none Running 6
-  live_pod probe-lookalike app=probe Running 1
-  run record-baseline
-  [ "$status" -eq 0 ]
-  [ "$(<"${BASELINE}/restart-counts")" = "probe|6" ]
 }
 
 @test "record-baseline logs a workload whose pod template carries neither label, records none of its pods and carries on" {

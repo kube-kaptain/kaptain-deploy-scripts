@@ -403,6 +403,55 @@ YAML
   grep -q -- "-f ${TEST_RUN_BASE}/work/manifests/kindless.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
 }
 
+# validate-manifests: a Pod declared by itself
+#
+# Nothing looks after a Pod that is declared on its own, so the set may not
+# hold one. What runs pods is declared instead.
+
+REFUSED_PODS="A Pod on its own has nothing to replace it when it dies or its node goes, and nothing to roll it over when it changes. Declare a Deployment, StatefulSet, DaemonSet or Job to run it instead:"
+
+@test "validate-manifests refuses a Pod declared by itself" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  write_manifest "${TEST_RUN_BASE}/work/manifests/pod-probe.yaml" v1 Pod
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "ERROR: Pods declared by themselves: 1
+${REFUSED_PODS}
+  - manifests/pod-probe.yaml" ]
+}
+
+@test "validate-manifests lists every Pod declared by itself at once, wherever in the tree it is" {
+  write_manifest "${TEST_RUN_BASE}/work/manifests/pod-probe.yaml" v1 Pod
+  write_manifest "${TEST_RUN_BASE}/work/manifests/run-env-a/tools/pod-shell.yaml" v1 Pod
+  write_manifest "${TEST_RUN_BASE}/work/manifests/configmap-settings.yaml" v1 ConfigMap
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "ERROR: Pods declared by themselves: 2
+${REFUSED_PODS}
+  - manifests/pod-probe.yaml
+  - manifests/run-env-a/tools/pod-shell.yaml" ]
+}
+
+@test "validate-manifests refuses a Pod before asking the cluster anything" {
+  write_manifest "${TEST_RUN_BASE}/work/manifests/pod-probe.yaml" v1 Pod
+  run validate-manifests
+  [ "$status" -eq 51 ]
+  [ ! -e "${TEST_RUN_BASE}/work/k-commands.log" ]
+}
+
+@test "validate-manifests does not take the pod template of a Deployment for a Pod" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  run validate-manifests
+  [ "$status" -eq 0 ]
+}
+
+@test "validate-manifests does not take a custom kind called Pod in another API group for one" {
+  serve_discovery /apis/example.com/v1 Pod
+  write_manifest "${TEST_RUN_BASE}/work/manifests/pod-of-another-sort.yaml" example.com/v1 Pod
+  run validate-manifests
+  [ "$status" -eq 0 ]
+}
+
 # validate-manifests set shape tests
 #
 # The first check of all: one spelling of the extension, one document per file.

@@ -58,13 +58,8 @@ declared() {
     labels="{\"${label%%=*}\": \"${label#*=}\"}"
   fi
 
-  if [[ "${kind}" == "Pod" ]]; then
-    printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\n  labels: %s\nspec:\n  containers:\n    - name: main\n      image: example.org/thing:1.0.0\n' \
-      "${name}" "${labels}" > "${MANIFESTS}/${relative}"
-  else
-    printf 'apiVersion: example.org/v1\nkind: %s\nmetadata:\n  name: %s\nspec:\n  template:\n    metadata:\n      labels: %s\n    spec:\n      containers:\n        - name: main\n          image: example.org/thing:1.0.0\n' \
-      "${kind}" "${name}" "${labels}" > "${MANIFESTS}/${relative}"
-  fi
+  printf 'apiVersion: example.org/v1\nkind: %s\nmetadata:\n  name: %s\nspec:\n  template:\n    metadata:\n      labels: %s\n    spec:\n      containers:\n        - name: main\n          image: example.org/thing:1.0.0\n' \
+    "${kind}" "${name}" "${labels}" > "${MANIFESTS}/${relative}"
   echo "${kind}|${name}|${relative}" >> "${BASELINE}/long-running"
 }
 
@@ -426,20 +421,6 @@ INFO: Environment declared stable 35 seconds after main deploy began!" ]
   [ "$status" -eq 0 ]
   [ "$(sed -n 2,3p "${SENT}")" = "INFO: Environment current state:
   api rollout has 2 pods, of which 1 is ready" ]
-}
-
-@test "monitor-environment wants a bare Pod there and ready" {
-  declared Pod probe none
-  from_round 2
-  pod_is probe none unready 0
-  from_round 3
-  pod_is probe none ready 0
-  run monitor-environment
-  [ "$status" -eq 0 ]
-  [ "$(sed -n 2,5p "${SENT}")" = "INFO: Environment current state:
-  probe pod desires 1, has 0 pods, of which 0 are ready
-INFO: Environment current state:
-  probe pod desires 1, has 1 pod, of which 0 are ready" ]
 }
 
 # Staying stable

@@ -6,6 +6,11 @@
 # Reads the complete tree in work/manifests. Checks every declared kind is
 # served first, then dry-runs every file.
 #
+# A Pod declared by itself is refused, before the cluster is asked anything.
+# Nothing replaces one when it dies or its node goes, and nothing rolls it over
+# when it changes: what runs pods is declared instead. Every other step that
+# finds a declared workload's pods can then take it that something runs them.
+#
 # Every file goes to the cluster in one call. A call a file is a kubectl
 # process a file, and takes several times as long. kubectl tries every file it
 # is given whatever becomes of the ones before, and prints a line on stdout for
@@ -163,6 +168,10 @@ api_versions=()
 declare -A object_of=()
 declare -A files_declaring=()
 
+# The files that declare a Pod by itself: the core group's own kind, not one of
+# the same name from some other group
+bare_pods=()
+
 # One yq process for every document in every file. A document missing either
 # field is left to the dry-run to reject, which reports it better than this can.
 while IFS='|' read -r file api_version kind name; do
@@ -176,6 +185,10 @@ while IFS='|' read -r file api_version kind name; do
     files_declaring["${object}"]=$(( ${files_declaring["${object}"]:-0} + 1 ))
   fi
 
+  if [[ "${kind}" == "Pod" && "${api_version}" == "v1" ]]; then
+    bare_pods+=("${file#"${work_dir}/"}")
+  fi
+
   [[ -n "${api_version}" && -n "${kind}" ]] || continue
 
   if [[ -z "${wanted["${api_version} ${kind}"]:-}" ]]; then
@@ -187,6 +200,16 @@ while IFS='|' read -r file api_version kind name; do
     api_versions+=("${api_version}")
   fi
 done <<< "$(yq -N 'select(. != null) | [filename, (.apiVersion // ""), (.kind // ""), (.metadata.name // "")] | join("|")' "${manifests[@]}")"
+
+if [[ ${#bare_pods[@]} -gt 0 ]]; then
+  message="Pods declared by themselves: ${#bare_pods[@]}"
+  message+=$'\n'"A Pod on its own has nothing to replace it when it dies or its node goes, and nothing to roll it over when it changes. Declare a Deployment, StatefulSet, DaemonSet or Job to run it instead:"
+  for entry in "${bare_pods[@]}"; do
+    message+=$'\n'"  - ${entry}"
+  done
+  notify-error "${message}"
+  exit "${EXIT_MANIFEST_SET_INVALID}"
+fi
 
 # A set can install a CRD and resources of that kind in the same deploy, so a
 # kind the set itself defines counts as served. Fields are group, kind, then

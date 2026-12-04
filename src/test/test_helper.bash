@@ -382,6 +382,38 @@ if [[ "$1" == "get" && ("$*" == *"-o yaml"* || "$*" == *"-o name"*) && -n "${man
   exit 1
 fi
 
+# apply --dry-run=server -f <file> [-f <file> ...], asking for nothing back:
+# validation, of one file or of many in the one call. As kubectl does it: every
+# file is tried, each that passes gets a line on stdout naming its object (kind
+# in lower case, a dot and its API group if it has one, a slash and its name),
+# each that a test said is refused, with dry_run_refuses, gets a line on stderr
+# and none on stdout, and the call fails if any was refused.
+if [[ "$1" == "apply" && "$*" == *"--dry-run=server"* && "$*" != *" -o "* && "$*" != *" -R "* && -f "${manifest}" ]]; then
+  refused_any=false
+  previous=""
+  for argument in "$@"; do
+    if [[ "${previous}" == "-f" ]]; then
+      IFS='|' read -r kind api_version name <<< "$(yq '[.kind // "", .apiVersion // "", .metadata.name // ""] | join("|")' "${argument}")"
+      object="${kind,,}"
+      if [[ "${api_version}" == */* ]]; then
+        object+=".${api_version%%/*}"
+      fi
+      object+="/${name}"
+      if [[ -f "${cluster}/dry-run-refuses" ]] && grep -qxF -- "${argument}" "${cluster}/dry-run-refuses"; then
+        echo "Error from server (Invalid): ${kind} \"${name}\" is invalid: spec: Invalid value: refused for the test" >&2
+        refused_any=true
+      else
+        echo "${object} serverside-applied (server dry run)"
+      fi
+    fi
+    previous="${argument}"
+  done
+  if [[ "${refused_any}" == "true" ]]; then
+    exit 1
+  fi
+  exit 0
+fi
+
 # apply --dry-run=server ... -o yaml: what the object would become. The
 # manifest itself unless a test said otherwise.
 if [[ "$1" == "apply" && "$*" == *"--dry-run=server"* && "$*" == *"-o yaml"* ]]; then
@@ -624,6 +656,13 @@ MOCK
 
 child_role_binding_script_refuses() {
   touch "${RUN_BASE_PATH}/work/role-binding-refused-$1"
+}
+
+# Have the fake cluster refuse one manifest file whenever it is dry-run for
+# validation, by itself or among others, and pass the rest
+dry_run_refuses() {
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  echo "$1" >> "${RUN_BASE_PATH}/work/mock-k-cluster/dry-run-refuses"
 }
 
 # Every dry-run is rejected, everything else behaves as the standard mock does.

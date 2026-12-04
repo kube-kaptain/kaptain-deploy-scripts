@@ -4,8 +4,28 @@
 #
 # Validate manifests against Kubernetes API via dry-run.
 # Reads the complete tree in work/manifests. Checks every declared kind is
-# served first, then validates each file individually, capturing output to
-# audit directory.
+# served first, then dry-runs every file.
+#
+# Every file goes to the cluster in one call. A call a file is a kubectl
+# process a file, and takes several times as long. kubectl tries every file it
+# is given whatever becomes of the ones before, and prints a line on stdout for
+# each object that passed: its kind in lower case, a dot and its API group if
+# it has one, a slash and its name. A file is one document, so its object's
+# line is known before the call is made, and a file whose line is there has
+# passed.
+#
+# What it prints for a file that did not pass is on stderr, worded differently
+# for each kind of refusal, and names the object if it names anything, never
+# the file. So that is not read at all. A file the one call did not vouch for
+# is dry-run again by itself, as every file once was, and what the cluster says
+# of it alone is its answer: a file that was refused, one with no kind or no
+# name to know its line by, and every file declaring an object that another
+# file declares too, when fewer lines came back for that object than there are
+# files declaring it.
+#
+# Kept in work/audit/validation: for each file what the cluster said of it,
+# under the file's path with / as _ and .txt for .yaml, and the whole of the
+# one call in all-at-once.out and all-at-once.err.
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
@@ -128,9 +148,9 @@ fi
 # Every kind must be served before a single dry-run runs. kubectl cannot
 # resolve a kind the cluster does not serve, and in failing it throws away its
 # discovery cache and refetches the full OpenAPI document, which is hundreds of
-# megabytes of parsing on a cluster serving many API versions. The dry-run loop
-# below would pay that over again for every file. One small discovery read per
-# distinct apiVersion costs nothing by comparison.
+# megabytes of parsing on a cluster serving many API versions. The dry-runs
+# below would pay that, and over again for every file asked about by itself.
+# One small discovery read per distinct apiVersion costs nothing by comparison.
 log "Checking every declared kind is served by the cluster..."
 
 declare -A served=()       # "<apiVersion> <Kind>" present means it can be applied
@@ -138,9 +158,24 @@ declare -A wanted=()       # "<apiVersion> <Kind>" -> first file declaring it
 declare -A seen_version=() # Distinct apiVersions, to ask the cluster once each
 api_versions=()
 
+# What kubectl will call each file's object when it says it passed, and how
+# many files declare each. Nothing for a file with no kind or no name.
+declare -A object_of=()
+declare -A files_declaring=()
+
 # One yq process for every document in every file. A document missing either
 # field is left to the dry-run to reject, which reports it better than this can.
-while IFS='|' read -r file api_version kind; do
+while IFS='|' read -r file api_version kind name; do
+  if [[ -n "${file}" && -n "${kind}" && -n "${name}" ]]; then
+    object="${kind,,}"
+    if [[ "${api_version}" == */* ]]; then
+      object+=".${api_version%%/*}"
+    fi
+    object+="/${name}"
+    object_of["${file}"]="${object}"
+    files_declaring["${object}"]=$(( ${files_declaring["${object}"]:-0} + 1 ))
+  fi
+
   [[ -n "${api_version}" && -n "${kind}" ]] || continue
 
   if [[ -z "${wanted["${api_version} ${kind}"]:-}" ]]; then
@@ -151,7 +186,7 @@ while IFS='|' read -r file api_version kind; do
     seen_version["${api_version}"]=1
     api_versions+=("${api_version}")
   fi
-done <<< "$(yq -N 'select(. != null) | [filename, (.apiVersion // ""), (.kind // "")] | join("|")' "${manifests[@]}")"
+done <<< "$(yq -N 'select(. != null) | [filename, (.apiVersion // ""), (.kind // ""), (.metadata.name // "")] | join("|")' "${manifests[@]}")"
 
 # A set can install a CRD and resources of that kind in the same deploy, so a
 # kind the set itself defines counts as served. Fields are group, kind, then
@@ -218,6 +253,27 @@ log "Every declared kind is served - ${#wanted[@]} across ${#api_versions[@]} AP
 
 log "Validating manifests against API server (dry-run)"
 
+field_manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}"
+all_at_once="${audit_dir}/all-at-once"
+
+# Every file in the one call. Whether it passed as a whole says nothing that
+# its lines do not, so its exit status is not looked at.
+file_arguments=()
+for manifest in "${manifests[@]}"; do
+  file_arguments+=(-f "${manifest}")
+done
+k apply --dry-run=server --server-side --field-manager="${field_manager}" "${file_arguments[@]}" > "${all_at_once}.out" 2> "${all_at_once}.err" || true
+
+# The line it printed for each object that passed, and how many times
+declare -A passed_line=()
+declare -A passes_of=()
+while IFS= read -r line; do
+  object="${line%% *}"
+  [[ -n "${object}" ]] || continue
+  passed_line["${object}"]="${line}"
+  passes_of["${object}"]=$(( ${passes_of["${object}"]:-0} + 1 ))
+done < "${all_at_once}.out"
+
 scanned=0
 passed=0
 failed=0
@@ -232,7 +288,17 @@ for manifest in "${manifests[@]}"; do
 
   scanned=$((scanned + 1))
 
-  if k apply --dry-run=server --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" -f "${manifest}" > "${audit_file}" 2>&1; then
+  # Vouched for by the one call: a line for its object, as many times over as
+  # there are files that declare it
+  object="${object_of["${manifest}"]:-}"
+  if [[ -n "${object}" && "${passes_of["${object}"]:-0}" -eq "${files_declaring["${object}"]}" ]]; then
+    printf '%s\n' "${passed_line["${object}"]}" > "${audit_file}"
+    passed=$((passed + 1))
+    continue
+  fi
+
+  # Not vouched for: asked about by itself, for what the cluster says of it alone
+  if k apply --dry-run=server --server-side --field-manager="${field_manager}" -f "${manifest}" > "${audit_file}" 2>&1; then
     passed=$((passed + 1))
   else
     failed=$((failed + 1))

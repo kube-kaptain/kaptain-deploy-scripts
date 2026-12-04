@@ -72,6 +72,126 @@ teardown() {
   [[ "$output" == *"Validation failed"* ]]
 }
 
+# validate-manifests: one call for every file, and a file by itself only when
+# that one call did not vouch for it
+
+# The dry-runs asked for, one call to a line
+dry_runs() {
+  grep -- "--dry-run=server" "${TEST_RUN_BASE}/work/k-commands.log"
+}
+
+@test "validate-manifests asks the cluster about every file in the one call when all of them pass" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests/nested/deeper" far-down
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  [ "$(dry_runs | wc -l)" -eq 1 ]
+  [ "$(dry_runs)" = "apply --dry-run=server --server-side --field-manager=kaptain/env/test-env -f ${TEST_RUN_BASE}/work/manifests/configmap.yaml -f ${TEST_RUN_BASE}/work/manifests/deployment.yaml -f ${TEST_RUN_BASE}/work/manifests/nested/deeper/configmap-far-down.yaml" ]
+  grep -qxF "INFO: Validated 3 files against the Kubernetes API - all passed" "${TEST_RUN_BASE}/work/notifications.log"
+}
+
+@test "validate-manifests keeps for each file what the cluster said of it, and the whole of the one call" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  local audit="${TEST_RUN_BASE}/work/audit/validation"
+  [ "$(<"${audit}/manifests_configmap.txt")" = "configmap/my-app-configmap serverside-applied (server dry run)" ]
+  [ "$(<"${audit}/manifests_deployment.txt")" = "deployment.apps/my-app serverside-applied (server dry run)" ]
+  [ "$(<"${audit}/all-at-once.out")" = "configmap/my-app-configmap serverside-applied (server dry run)
+deployment.apps/my-app serverside-applied (server dry run)" ]
+  [ ! -s "${audit}/all-at-once.err" ]
+}
+
+@test "validate-manifests asks again about only the file the one call did not vouch for, and says which it was" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests/run-env-a" child-a
+  dry_run_refuses "${TEST_RUN_BASE}/work/manifests/deployment.yaml"
+
+  run validate-manifests
+  [ "$status" -eq 55 ]
+  [ "$(dry_runs | wc -l)" -eq 2 ]
+  [ "$(dry_runs | tail -n 1)" = "apply --dry-run=server --server-side --field-manager=kaptain/env/test-env -f ${TEST_RUN_BASE}/work/manifests/deployment.yaml" ]
+  [ "$(<"${TEST_RUN_BASE}/work/notifications.log")" = "ERROR: Validation failed: 1/3 files rejected
+Failed files:
+  - manifests/deployment.yaml
+To inspect validation output:
+  kubectl exec -it <pod> -- ls ${TEST_RUN_BASE}/work/audit/validation
+  kubectl exec -it <pod> -- cat ${TEST_RUN_BASE}/work/audit/validation/<filename>.txt" ]
+}
+
+@test "validate-manifests keeps what the cluster said of a refused file by itself, and of the rest from the one call" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  dry_run_refuses "${TEST_RUN_BASE}/work/manifests/deployment.yaml"
+
+  run validate-manifests
+  [ "$status" -eq 55 ]
+  local audit="${TEST_RUN_BASE}/work/audit/validation"
+  [ "$(<"${audit}/manifests_deployment.txt")" = "Error from server (Invalid): Deployment \"my-app\" is invalid: spec: Invalid value: refused for the test" ]
+  [ "$(<"${audit}/manifests_configmap.txt")" = "configmap/my-app-configmap serverside-applied (server dry run)" ]
+  grep -qF "Deployment \"my-app\" is invalid" "${audit}/all-at-once.err"
+}
+
+@test "validate-manifests reports every refused file, in the order of the tree" {
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests" one
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests" two
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests/nested" three
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests" four
+  dry_run_refuses "${TEST_RUN_BASE}/work/manifests/configmap-two.yaml"
+  dry_run_refuses "${TEST_RUN_BASE}/work/manifests/nested/configmap-three.yaml"
+
+  run validate-manifests
+  [ "$status" -eq 55 ]
+  [ "$(dry_runs | wc -l)" -eq 3 ]
+  [[ "$output" == *"Validation failed: 2/4 files rejected
+Failed files:
+  - manifests/configmap-two.yaml
+  - manifests/nested/configmap-three.yaml"* ]]
+}
+
+@test "validate-manifests asks about each by itself when two files declare the same object and the one call vouched for only one" {
+  # The same kind and name twice: a pass of one cannot be told from a pass of
+  # the other in what the one call says
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests/run-env-a" same-name
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests/run-env-b" same-name
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests" another
+  dry_run_refuses "${TEST_RUN_BASE}/work/manifests/run-env-b/configmap-same-name.yaml"
+
+  run validate-manifests
+  [ "$status" -eq 55 ]
+  [ "$(dry_runs | wc -l)" -eq 3 ]
+  [[ "$output" == *"Validation failed: 1/3 files rejected
+Failed files:
+  - manifests/run-env-b/configmap-same-name.yaml"* ]]
+}
+
+@test "validate-manifests passes two files declaring the same object when the one call vouched for both" {
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests/run-env-a" same-name
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests/run-env-b" same-name
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  [ "$(dry_runs | wc -l)" -eq 1 ]
+}
+
+@test "validate-manifests asks by itself about a file with no kind or no name, which the one call cannot vouch for by name" {
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests" named
+  printf 'apiVersion: v1\nmetadata:\n  name: kindless\n' > "${TEST_RUN_BASE}/work/manifests/kind-only-inside-missing.yaml"
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  [ "$(dry_runs | wc -l)" -eq 2 ]
+  [ "$(dry_runs | tail -n 1)" = "apply --dry-run=server --server-side --field-manager=kaptain/env/test-env -f ${TEST_RUN_BASE}/work/manifests/kind-only-inside-missing.yaml" ]
+}
+
+@test "validate-manifests asks about every file by itself when the one call vouches for none, and reports them all" {
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests" one
+  write_set_manifest "${TEST_RUN_BASE}/work/manifests" two
+  install_mock_k_failing_dry_run
+
+  run validate-manifests
+  [ "$status" -eq 55 ]
+  [ "$(dry_runs | wc -l)" -eq 3 ]
+  [[ "$output" == *"Validation failed: 2/2 files rejected"* ]]
+}
+
 # validate-manifests: only a run-platform may bring CRDs or Namespaces
 #
 # split-manifests puts every CRD it finds in the crds stage and every Namespace

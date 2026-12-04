@@ -357,6 +357,77 @@ YAML
   grep -q -- "--dry-run=server .* -f ${TEST_RUN_BASE}/work/manifests/widget.yaml" "${TEST_RUN_BASE}/work/k-commands.log"
 }
 
+# How it asks: one list of everything the cluster serves, which settles every
+# kind in it, and then one read for each API version that still has a kind
+# unaccounted for. The list only names the version of a kind the cluster
+# prefers, and says nothing of an API group that could not be read.
+
+# What it asked the cluster before any dry-run, one call to a line
+asked_which_kinds() {
+  grep -v -- "--dry-run" "${TEST_RUN_BASE}/work/k-commands.log"
+}
+
+@test "validate-manifests asks the cluster once which kinds it serves, however many API versions are declared" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  write_manifest "${TEST_RUN_BASE}/work/manifests/configmap-second.yaml" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/nested/configmap-third.yaml" v1 ConfigMap
+  write_manifest "${TEST_RUN_BASE}/work/manifests/deployment-second.yaml" apps/v1 Deployment
+  write_manifest "${TEST_RUN_BASE}/work/manifests/ingress-front.yaml" networking.k8s.io/v1 Ingress
+  write_manifest "${TEST_RUN_BASE}/work/manifests/role-reader.yaml" rbac.authorization.k8s.io/v1 Role
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  [ "$(asked_which_kinds)" = "api-resources --no-headers" ]
+}
+
+@test "validate-manifests asks about an API version by itself only when the one list left a kind of it unaccounted for" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  serve_discovery /apis/example.com/v1 Widget
+  write_manifest "${TEST_RUN_BASE}/work/manifests/widget.yaml" example.com/v1 Widget
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  [ "$(asked_which_kinds)" = "api-resources --no-headers
+get --raw /apis/example.com/v1" ]
+}
+
+@test "validate-manifests asks about each API version by itself when the cluster's list cannot be had at all" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  touch "${TEST_RUN_BASE}/work/mock-k-cluster/api-resources-fails"
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  [ "$(asked_which_kinds | LC_ALL=C sort)" = "api-resources --no-headers
+get --raw /api/v1
+get --raw /apis/apps/v1" ]
+  grep -qF "unable to retrieve the complete list of server APIs" "${TEST_RUN_BASE}/work/audit/validation/api-resources.err"
+}
+
+@test "validate-manifests takes what the cluster's list did say when it failed part way, and asks only about the rest" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  # A list with the core group in it and then an error: an API group somewhere
+  # in the cluster is down, as kubectl reports that
+  cat > "${TEST_MOCK_BIN}/k" << 'MOCK'
+#!/usr/bin/env bash
+if [[ "$1" == "api-resources" ]]; then
+  echo "$@" >> "${RUN_BASE_PATH}/work/k-commands.log"
+  echo "configmaps   cm   v1   true   ConfigMap"
+  echo "error: unable to retrieve the complete list of server APIs: metrics.k8s.io/v1beta1: stale GroupVersion discovery" >&2
+  exit 1
+fi
+exec "${TEST_MOCK_BIN}/k-standard" "$@"
+MOCK
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  [ "$(asked_which_kinds)" = "api-resources --no-headers
+get --raw /apis/apps/v1" ]
+}
+
+@test "validate-manifests keeps what the cluster's list said" {
+  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
+  run validate-manifests
+  [ "$status" -eq 0 ]
+  grep -q "ConfigMap$" "${TEST_RUN_BASE}/work/audit/validation/api-resources.out"
+  [ ! -s "${TEST_RUN_BASE}/work/audit/validation/api-resources.err" ]
+}
+
 @test "validate-manifests accepts a kind the set installs itself as a CRD" {
   write_widget_crd "${TEST_RUN_BASE}/work/manifests/customresourcedefinition-widget.yaml"
   write_manifest "${TEST_RUN_BASE}/work/manifests/widget.yaml" example.com/v1 Widget
@@ -371,20 +442,18 @@ YAML
   write_manifest "${TEST_RUN_BASE}/work/manifests/widget.yaml" example.com/v1 Widget
   run validate-manifests
   [ "$status" -eq 0 ]
-  grep -q -- "get --raw /apis/apiextensions.k8s.io/v1" "${TEST_RUN_BASE}/work/k-commands.log"
-  ! grep -q -- "get --raw /apis/example.com/v1" "${TEST_RUN_BASE}/work/k-commands.log"
+  run grep -- "get --raw" "${TEST_RUN_BASE}/work/k-commands.log"
+  [ "$status" -eq 1 ]
 }
 
-@test "validate-manifests asks the cluster once per distinct apiVersion" {
-  cp "${TEST_RUN_BASE}/manifests/"* "${TEST_RUN_BASE}/work/manifests/"
-  write_manifest "${TEST_RUN_BASE}/work/manifests/configmap-second.yaml" v1 ConfigMap
-  write_manifest "${TEST_RUN_BASE}/work/manifests/nested/configmap-third.yaml" v1 ConfigMap
-  write_manifest "${TEST_RUN_BASE}/work/manifests/deployment-second.yaml" apps/v1 Deployment
+@test "validate-manifests asks once about an API version the list left unaccounted for, however many files declare it" {
+  serve_discovery /apis/example.com/v1 Widget Gadget
+  write_manifest "${TEST_RUN_BASE}/work/manifests/widget.yaml" example.com/v1 Widget
+  write_manifest "${TEST_RUN_BASE}/work/manifests/widget-second.yaml" example.com/v1 Widget
+  write_manifest "${TEST_RUN_BASE}/work/manifests/nested/gadget.yaml" example.com/v1 Gadget
   run validate-manifests
   [ "$status" -eq 0 ]
-  local calls
-  calls=$(grep -c -- "get --raw" "${TEST_RUN_BASE}/work/k-commands.log")
-  [ "${calls}" -eq 2 ]
+  [ "$(grep -c -- "get --raw" "${TEST_RUN_BASE}/work/k-commands.log")" -eq 1 ]
 }
 
 @test "validate-manifests pre-checks a run-platform's child sets within the tree" {

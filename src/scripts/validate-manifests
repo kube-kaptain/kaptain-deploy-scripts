@@ -155,7 +155,19 @@ fi
 # discovery cache and refetches the full OpenAPI document, which is hundreds of
 # megabytes of parsing on a cluster serving many API versions. The dry-runs
 # below would pay that, and over again for every file asked about by itself.
-# One small discovery read per distinct apiVersion costs nothing by comparison.
+#
+# It is asked in two steps. First one list of everything the cluster serves,
+# which is one call however many API versions are declared, and settles every
+# kind that is in it. That is all of them, most of the time. Then one small
+# discovery read for each API version that still has a kind unaccounted for,
+# because the list does not say everything:
+#
+#   - It names each kind under the one version the cluster prefers. A manifest
+#     may rightly declare another version that is served too.
+#   - It fails, with what it could read still printed, when any API group in
+#     the cluster cannot be read. What it printed is taken for what it is
+#     worth, and a group it could not read is asked about by itself, where one
+#     that is nothing to do with these manifests is never asked about at all.
 log "Checking every declared kind is served by the cluster..."
 
 declare -A served=()       # "<apiVersion> <Kind>" present means it can be applied
@@ -223,8 +235,21 @@ while IFS='|' read -r crd_group crd_kind crd_versions; do
   done
 done <<< "$(yq -N 'select(.kind == "CustomResourceDefinition") | [.spec.group, .spec.names.kind] + [.spec.versions[].name] | join("|")' "${manifests[@]}")"
 
+# Everything the cluster serves, in the one call. Each line is NAME
+# [SHORTNAMES] APIVERSION NAMESPACED KIND, the short names missing for many
+# kinds, so the fields are counted from the end. Whether the call passed as a
+# whole is not looked at: what it printed is what counts.
+listed="${audit_dir}/api-resources"
+k2 validate-manifests api-resources --no-headers > "${listed}.out" 2> "${listed}.err" || true
+while read -r -a fields; do
+  count=${#fields[@]}
+  [[ ${count} -ge 4 ]] || continue
+  served["${fields[count - 3]} ${fields[count - 1]}"]=1
+done < "${listed}.out"
+
 for api_version in "${api_versions[@]}"; do
-  # Nothing to ask about if the set defines every kind it uses from this one
+  # Nothing to ask about if every kind used from this one is accounted for:
+  # the list had it, or the set defines it
   unsatisfied=false
   for key in "${!wanted[@]}"; do
     [[ "${key}" == "${api_version} "* ]] || continue

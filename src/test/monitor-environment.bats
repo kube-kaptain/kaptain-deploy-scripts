@@ -240,8 +240,8 @@ INFO: Environment declared stable 25 seconds after main deploy began!" ]
   run monitor-environment
   [ "$status" -eq 0 ]
   [ "$(<"${SENT}")" = "INFO: Starting stability check for 'run-omg' with timeout of 600 seconds
-INFO: Environment declared stable 10 seconds after main deploy began!" ]
-  [ "$(sleeps)" = "5 5 " ]
+INFO: Environment declared stable 0 seconds after main deploy began!" ]
+  [ ! -e "${SLEEPS}" ]
 }
 
 @test "monitor-environment counts the seconds to stable from when the main deploy began, not from when it started watching" {
@@ -250,7 +250,7 @@ INFO: Environment declared stable 10 seconds after main deploy began!" ]
   controller_says Deployment api 3 3 3 3
   run monitor-environment
   [ "$status" -eq 0 ]
-  [ "$(sed -n 2p "${SENT}")" = "INFO: Environment declared stable 70 seconds after main deploy began!" ]
+  [ "$(sed -n 2p "${SENT}")" = "INFO: Environment declared stable 60 seconds after main deploy began!" ]
 }
 
 @test "monitor-environment says second, not seconds, for one" {
@@ -424,15 +424,141 @@ INFO: Environment declared stable 35 seconds after main deploy began!" ]
 }
 
 # Staying stable
+#
+# Once everything is as it should be it has to stay that way for a while,
+# unless there is nothing that could still fall over: nothing was ever seen
+# out of place, and every pod is one the baseline already had.
+
+@test "monitor-environment calls the environment stable on its first look when nothing is out of place and every pod was there before the deploy" {
+  declared Deployment api
+  declared StatefulSet db
+  declared DaemonSet agent
+  restarted_before api-5d7f9c6b8-q7x2m 0
+  restarted_before db-0 2
+  restarted_before agent-x9k2p 0
+  controller_says Deployment api 1 1 1 1
+  controller_says StatefulSet db 1 1 1 1
+  daemonset_says agent 1 1 1 1
+  pod_is api-5d7f9c6b8-q7x2m app=api ready 0
+  pod_is db-0 app=db ready 2
+  pod_is agent-x9k2p app=agent ready 0
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Starting stability check for 'run-omg' with timeout of 600 seconds
+INFO: Environment declared stable 0 seconds after main deploy began!" ]
+  [ ! -e "${SLEEPS}" ]
+  [ "$(grep -c -- "^get " "${K_LOG}")" -eq 1 ]
+  grep -qxF "LOG: Nothing was seen out of place and no pod is new since the baseline, so not waiting 10 seconds for the environment to settle" "${TEST_RUN_BASE}/work/container.log"
+}
+
+@test "monitor-environment calls an environment that runs nothing stable on its first look" {
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ ! -e "${SLEEPS}" ]
+  [ "$(sed -n 2p "${SENT}")" = "INFO: Environment declared stable 0 seconds after main deploy began!" ]
+}
+
+@test "monitor-environment waits to settle when a pod is one the baseline did not have, though nothing is out of place" {
+  declared Deployment api
+  restarted_before api-5d7f9c6b8-q7x2m 0
+  controller_says Deployment api 2 2 2 2
+  pod_is api-5d7f9c6b8-q7x2m app=api ready 0
+  pod_is api-5d7f9c6b8-new01 app=api ready 0
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ "$(sleeps)" = "5 5 " ]
+  [ "$(sed -n 2p "${SENT}")" = "INFO: Environment declared stable 10 seconds after main deploy began!" ]
+}
+
+@test "monitor-environment waits to settle when a pod has replaced one of the same name" {
+  declared StatefulSet db
+  restarted_before db-0 0
+  controller_says StatefulSet db 1 1 1 1
+  POD_UID=uid-of-the-replacement pod_is db-0 app=db ready 0
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ "$(sleeps)" = "5 5 " ]
+}
+
+@test "monitor-environment waits to settle once anything has been seen out of place, however it is by the end" {
+  declared Deployment api
+  restarted_before api-5d7f9c6b8-q7x2m 0
+  from_round 1
+  controller_says Deployment api 1 1 1 0
+  pod_is api-5d7f9c6b8-q7x2m app=api unready 0
+  from_round 2
+  controller_says Deployment api 1 1 1 1
+  pod_is api-5d7f9c6b8-q7x2m app=api ready 0
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ "$(sleeps)" = "5 5 5 " ]
+}
+
+@test "monitor-environment always waits to settle when a custom kind runs pods, since nothing says whether its controller has acted yet" {
+  declared Deployment api
+  declared Rollout web
+  restarted_before api-5d7f9c6b8-q7x2m 0
+  restarted_before web-7c9d8-abcde 0
+  controller_says Deployment api 1 1 1 1
+  pod_is api-5d7f9c6b8-q7x2m app=api ready 0
+  pod_is web-7c9d8-abcde app=web ready 0
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ "$(sleeps)" = "5 5 " ]
+}
+
+@test "monitor-environment always waits to settle when a custom kind's pods cannot even be found" {
+  declared Rollout web none
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ "$(sleeps)" = "5 5 " ]
+}
+
+@test "monitor-environment always waits to settle when a workload's pods cannot be found, so none can be known to have been there before" {
+  declared Deployment api none
+  controller_says Deployment api 1 1 1 1
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ "$(sleeps)" = "5 5 " ]
+}
+
+@test "monitor-environment does not wait to settle after a Job, which is finished when it is Complete" {
+  declared Deployment api
+  new_job migrate
+  from_round 1
+  controller_says Deployment api 1 1 1 1
+  job_is migrate running
+  from_round 2
+  controller_says Deployment api 1 1 1 1
+  job_is migrate Complete
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  [ "$(sleeps)" = "5 " ]
+  [ "$(tail -n 1 "${SENT}")" = "INFO: Environment declared stable 5 seconds after main deploy began!" ]
+}
+
+@test "monitor-environment says nothing of not waiting to settle when there was no wait to skip" {
+  export MONITOR_ENVIRONMENT_SETTLE=0
+  declared Deployment api
+  controller_says Deployment api 3 3 3 3
+  run monitor-environment
+  [ "$status" -eq 0 ]
+  run grep -F "to settle" "${TEST_RUN_BASE}/work/container.log"
+  [ "$status" -ne 0 ]
+}
 
 @test "monitor-environment starts the wait to settle again when something stops being as it should be" {
+  # A pod the baseline did not have, so there is a wait to settle at all
   declared Deployment api
   from_round 1
   controller_says Deployment api 3 3 3 3
+  pod_is api-new app=api ready 0
   from_round 2
   controller_says Deployment api 3 3 3 2
+  pod_is api-new app=api ready 0
   from_round 3
   controller_says Deployment api 3 3 3 3
+  pod_is api-new app=api ready 0
   run monitor-environment
   [ "$status" -eq 0 ]
   [ "$(sleeps)" = "5 5 5 5 " ]
@@ -573,7 +699,7 @@ INFO: Environment current state:
   migrate job failed but has retries left
 INFO: Environment current state:
   migrate job is still running
-INFO: Environment declared stable 25 seconds after main deploy began!" ]
+INFO: Environment declared stable 15 seconds after main deploy began!" ]
 }
 
 @test "monitor-environment fails at once when a Job has Failed, in the Job's own words" {
@@ -647,7 +773,7 @@ INFO: Environment declared stable 15 seconds after main deploy began!" ]
   [ "$status" -eq 0 ]
   [ "$(sed -n 2,4p "${SENT}")" = "INFO: Environment current state:
   migrate job is still running
-INFO: Environment declared stable 15 seconds after main deploy began!" ]
+INFO: Environment declared stable 5 seconds after main deploy began!" ]
 }
 
 @test "monitor-environment fails on a failed Job annotated true even when MAIN_DEPLOY_JOB_WAIT is false" {

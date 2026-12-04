@@ -52,6 +52,23 @@
 # seconds more, saying nothing, before it calls the environment stable: a pod
 # that goes ready and then falls over is caught in that time.
 #
+# There is no such wait when there is nothing that could still fall over, which
+# is most deploys: the ones that change nothing that runs. That is when both of
+# these hold, for every round there has been.
+#
+#   - No watched workload was ever seen other than as it should be. A
+#     Deployment, StatefulSet or DaemonSet whose controller has not yet looked
+#     at a changed spec counts as not as it should be, so an apply that changed
+#     one cannot be missed by looking too soon.
+#   - Every pod of a watched workload is a pod the baseline had: the same name
+#     and the same uid. Nothing new has started.
+#
+# It only goes for those three kinds, and only where their pods can be found.
+# A custom kind that runs pods has nothing to say whether its controller has
+# acted yet, so an environment that declares one always has the wait. A Job is
+# waited for either way, and its finishing brings no wait of its own: Complete
+# is the end of it.
+#
 # A round in which the cluster cannot be asked is a round in which the
 # environment is not known to be stable, and no more than that: it is said, and
 # the next round asks again.
@@ -217,6 +234,11 @@ while IFS='|' read -r kind _ file; do
   workload_manifests+=("${manifests_dir}/${file}")
 done < "${long_running}"
 
+# Whether the environment has to stay as it should be for a while before it is
+# called stable. Not until there is something that could still fall over, and
+# from then on for good.
+settle_needed=false
+
 if [[ ${#workload_manifests[@]} -gt 0 ]]; then
   if ! declared=$(yq -N "${DECLARED_WORKLOAD}" "${workload_manifests[@]}"); then
     notify-error "Could not read the declared workloads to watch them"
@@ -224,6 +246,14 @@ if [[ ${#workload_manifests[@]} -gt 0 ]]; then
   fi
   while IFS='|' read -r kind name app_label name_label; do
     [[ -n "${kind}" ]] || continue
+    if [[ "${kind}" != "Deployment" && "${kind}" != "StatefulSet" && "${kind}" != "DaemonSet" ]]; then
+      # A custom kind: nothing says whether its controller has acted yet
+      settle_needed=true
+    elif [[ "${app_label}" != "${name}" && "${name_label}" != "${name}" ]]; then
+      # Its pods cannot be found, so none can be known to have been there before
+      settle_needed=true
+    fi
+
     if [[ "${app_label}" == "${name}" || "${name_label}" == "${name}" ]]; then
       workloads+=("${kind}|${name}|label")
     elif [[ "${kind}" == "Deployment" || "${kind}" == "StatefulSet" || "${kind}" == "DaemonSet" ]]; then
@@ -376,6 +406,9 @@ judge() {
       before=0
       if [[ "${uid_before["${pod}"]:-}" == "${uid}" ]]; then
         before="${restarts_before["${pod}"]:-0}"
+      else
+        # Something has started since the baseline, and could yet fall over
+        settle_needed=true
       fi
       if [[ "${restarts}" -gt "${before}" && -z "${restart_reported["${pod}"]:-}" ]]; then
         restart_reported["${pod}"]=1
@@ -390,6 +423,7 @@ judge() {
         if [[ -z "${reported}" ]]; then
           state+=("${name} ${kind_word} is not in the cluster")
           not_stable+=("${name} ${kind_word} is not in the cluster")
+          settle_needed=true
           continue
         fi
         outgoing=$(( all - has ))
@@ -444,6 +478,8 @@ judge() {
     fi
     state+=("${line}")
     not_stable+=("${line}")
+    # Whatever it comes to be, it was not as it should be when first looked at
+    settle_needed=true
     if [[ ${active} -gt 1 ]]; then
       not_stable+=("  has ${active} active replicasets")
     fi
@@ -497,6 +533,8 @@ while true; do
     # Not known to be stable this round, and asked again in the next
     log "Could not read the state of ${ENVIRONMENT}: $(head -n 1 "${error_file}")"
     state+=("The state of the environment could not be read")
+    # What was missed in a round that could not be read cannot be known
+    settle_needed=true
     not_stable+=("The state of the environment could not be read: $(head -n 1 "${error_file}")")
   fi
 
@@ -505,6 +543,13 @@ while true; do
   # Everything is as it should be. It has to stay that way for a while, and
   # nothing is said until it has.
   if [[ ${#state[@]} -eq 0 ]]; then
+    # Nothing that could still fall over: no reason to go on looking
+    if [[ "${settle_needed}" != "true" ]]; then
+      if [[ ${settle} -gt 0 ]]; then
+        log "Nothing was seen out of place and no pod is new since the baseline, so not waiting $(seconds_said "${settle}") for the environment to settle"
+      fi
+      break
+    fi
     if [[ -z "${stable_since}" ]]; then
       stable_since="${now}"
     fi

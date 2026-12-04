@@ -118,7 +118,7 @@ for child_dir in "${on_behalf_dir}"/*; do
     audit_file="${audit_file%.yaml}.txt"
     scanned=$((scanned + 1))
 
-    if ! k apply --dry-run=server --server-side --field-manager="kaptain/env/${child}" -f "${manifest}" > "${audit_file}" 2>&1; then
+    if ! k2 validate-on-behalf apply --dry-run=server --server-side --field-manager="kaptain/env/${child}" -f "${manifest}" > "${audit_file}" 2>&1; then
       refused+=("${relative}")
     fi
   done

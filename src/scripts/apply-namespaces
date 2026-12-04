@@ -51,7 +51,7 @@ for namespace in "${namespaces[@]}"; do
   audit_file="${validation_dir}/${relative//\//_}"
   audit_file="${audit_file%.yaml}.txt"
 
-  if ! k apply --dry-run=server --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE}/${ENVIRONMENT:-}" -f "${namespace}" > "${audit_file}" 2>&1; then
+  if ! k2 apply-namespaces apply --dry-run=server --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE}/${ENVIRONMENT:-}" -f "${namespace}" > "${audit_file}" 2>&1; then
     refused+=("${namespace#"${namespaces_dir}/"}")
   fi
 done
@@ -66,7 +66,7 @@ if [[ ${#refused[@]} -gt 0 ]]; then
   exit "${EXIT_DRY_RUN_REJECTED}"
 fi
 
-if ! apply "${namespaces_dir}" > "${apply_log}" 2>&1; then
+if ! apply2 apply-namespaces "${namespaces_dir}" > "${apply_log}" 2>&1; then
   notify-error "Applying Namespaces failed - inspect ${apply_log}"
   exit "${EXIT_APPLY_REFUSED}"
 fi

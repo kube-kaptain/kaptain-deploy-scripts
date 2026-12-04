@@ -39,30 +39,30 @@ workload_types=(
 : > "${unsorted}"
 
 for workload in "${workload_types[@]}"; do
-  for image in $(k get "${workload}" -o jsonpath='{..spec.template.spec.containers..image}' 2>/dev/null || true); do
+  for image in $(k2 scan-images get "${workload}" -o jsonpath='{..spec.template.spec.containers..image}' 2>/dev/null || true); do
     echo "${image}" >> "${unsorted}"
   done
-  for image in $(k get "${workload}" -o jsonpath='{..spec.template.spec.initContainers..image}' 2>/dev/null || true); do
+  for image in $(k2 scan-images get "${workload}" -o jsonpath='{..spec.template.spec.initContainers..image}' 2>/dev/null || true); do
     echo "${image}" >> "${unsorted}"
   done
-  for image in $(k get "${workload}" -o jsonpath='{..spec.template.spec.ephemeralContainers..image}' 2>/dev/null || true); do
+  for image in $(k2 scan-images get "${workload}" -o jsonpath='{..spec.template.spec.ephemeralContainers..image}' 2>/dev/null || true); do
     echo "${image}" >> "${unsorted}"
   done
 done
 
 # ReplicaSets - only standalone ones (no ownerReferences, not managed by a deployment)
-for image in $(k get replicasets -o go-template='{{range .items}}{{if not .metadata.ownerReferences}}{{range .spec.template.spec.containers}}{{.image}} {{end}}{{range .spec.template.spec.initContainers}}{{.image}} {{end}}{{range .spec.template.spec.ephemeralContainers}}{{.image}} {{end}}{{end}}{{end}}' 2>/dev/null || true); do
+for image in $(k2 scan-images get replicasets -o go-template='{{range .items}}{{if not .metadata.ownerReferences}}{{range .spec.template.spec.containers}}{{.image}} {{end}}{{range .spec.template.spec.initContainers}}{{.image}} {{end}}{{range .spec.template.spec.ephemeralContainers}}{{.image}} {{end}}{{end}}{{end}}' 2>/dev/null || true); do
   echo "${image}" >> "${unsorted}"
 done
 
 # Pods
-for image in $(k get pods -o jsonpath='{..spec.containers..image}' 2>/dev/null || true); do
+for image in $(k2 scan-images get pods -o jsonpath='{..spec.containers..image}' 2>/dev/null || true); do
   echo "${image}" >> "${unsorted}"
 done
-for image in $(k get pods -o jsonpath='{..spec.initContainers..image}' 2>/dev/null || true); do
+for image in $(k2 scan-images get pods -o jsonpath='{..spec.initContainers..image}' 2>/dev/null || true); do
   echo "${image}" >> "${unsorted}"
 done
-for image in $(k get pods -o jsonpath='{..spec.ephemeralContainers..image}' 2>/dev/null || true); do
+for image in $(k2 scan-images get pods -o jsonpath='{..spec.ephemeralContainers..image}' 2>/dev/null || true); do
   echo "${image}" >> "${unsorted}"
 done
 

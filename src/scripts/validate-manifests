@@ -243,7 +243,7 @@ for api_version in "${api_versions[@]}"; do
   # A group/version the cluster does not serve answers 404. That is not an
   # error to stop on here, it just means none of its kinds are served, which
   # the report below says far more usefully.
-  if ! raw=$(k get --raw "${discovery_path}" 2>/dev/null); then
+  if ! raw=$(k2 validate-manifests get --raw "${discovery_path}" 2>/dev/null); then
     continue
   fi
 
@@ -285,7 +285,7 @@ file_arguments=()
 for manifest in "${manifests[@]}"; do
   file_arguments+=(-f "${manifest}")
 done
-k apply --dry-run=server --server-side --field-manager="${field_manager}" "${file_arguments[@]}" > "${all_at_once}.out" 2> "${all_at_once}.err" || true
+k2 validate-manifests apply --dry-run=server --server-side --field-manager="${field_manager}" "${file_arguments[@]}" > "${all_at_once}.out" 2> "${all_at_once}.err" || true
 
 # The line it printed for each object that passed, and how many times
 declare -A passed_line=()
@@ -321,7 +321,7 @@ for manifest in "${manifests[@]}"; do
   fi
 
   # Not vouched for: asked about by itself, for what the cluster says of it alone
-  if k apply --dry-run=server --server-side --field-manager="${field_manager}" -f "${manifest}" > "${audit_file}" 2>&1; then
+  if k2 validate-manifests apply --dry-run=server --server-side --field-manager="${field_manager}" -f "${manifest}" > "${audit_file}" 2>&1; then
     passed=$((passed + 1))
   else
     failed=$((failed + 1))

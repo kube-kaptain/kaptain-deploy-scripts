@@ -31,6 +31,22 @@ setup_test_dirs() {
 
   # Put mock bin first on PATH so mocks take priority
   export PATH="${TEST_MOCK_BIN}:${SCRIPTS_DIR}:${PATH}"
+
+  # k2, which the scripts call the cluster through, in every test: it takes the
+  # caller off the front and hands the rest to whatever k the test has, so a
+  # test's stand-in for k, or the standard one, answers for both. The real k2
+  # checks nothing. This one does, so that a call with its caller forgotten, or
+  # wrong, fails the test it is made in: the caller has to be the name of a
+  # script of ours.
+  cat > "${TEST_MOCK_BIN}/k2" << MOCK
+#!/usr/bin/env bash
+if [[ -z "\${1:-}" || ! -f "${SCRIPTS_DIR}/\$1" ]]; then
+  echo "mock k2: '\${1:-}' is not the name of a script of ours, in: k2 \$*" >&2
+  exit 42
+fi
+exec k "\${@:2}"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/k2"
 }
 
 teardown_test_dirs() {

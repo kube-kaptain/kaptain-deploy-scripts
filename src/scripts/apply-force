@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
-# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
 # Apply a file or a dir similarly to the way deploy does, but forces conflicts to retake ownership.
+# For use by hand: it goes through k. Anything after the path goes to kubectl as it is.
+#
+# Usage: apply-force <path> [kubectl arguments]
+#
+# A script would use apply-force2, which is the same but for taking the
+# caller's name first and going through k2.
 set -euo pipefail
 
-exec k apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" --force-conflicts -R -f "$1"
+exec k apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" --force-conflicts -R -f "$1" "${@:2}"

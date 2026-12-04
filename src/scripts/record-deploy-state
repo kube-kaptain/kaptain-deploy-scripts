@@ -106,7 +106,7 @@ patch="{\"data\":{${keys}}}"
 mkdir -p "${audit_dir}"
 
 write() {
-  k patch configmap "${name}" --type merge -p "${patch}" >> "${audit_log}" 2>&1
+  k2 record-deploy-state patch configmap "${name}" --type merge -p "${patch}" >> "${audit_log}" 2>&1
 }
 
 # A ConfigMap that has gone since claim-deploy made it is made again

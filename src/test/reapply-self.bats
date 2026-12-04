@@ -369,7 +369,7 @@ MOCK
 
 @test "reapply-self-if-changed fails as a cluster that could not be read when our workload cannot be read after the apply" {
   cluster_holds_previous_config deployment
-  cluster_stops_answering_after apply
+  cluster_stops_answering_after apply2
   run reapply-self-if-changed
   [ "$status" -eq 57 ]
   [[ "$output" == *"Could not read the live workload that runs this pod, to tell whether reapplying our own manifests changed it"* ]]

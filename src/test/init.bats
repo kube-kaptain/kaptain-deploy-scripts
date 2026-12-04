@@ -23,6 +23,7 @@ teardown() {
   [ -d "${WORK}/decrypted" ]
   [ -d "${WORK}/audit" ]
   [ -d "${WORK}/audit/kubectl" ]
+  [ -d "${WORK}/audit/kubectl/manual" ]
 }
 
 @test "init can be run again, and leaves what is already there as it was" {

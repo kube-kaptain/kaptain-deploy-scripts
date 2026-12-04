@@ -438,7 +438,7 @@ judge() {
         elif [[ "${kind}" == "Deployment" ]]; then
           if [[ "${replicasets_asked}" == "false" ]]; then
             replicasets_asked=true
-            if replicasets=$(k get replicasets -o json 2> "${error_file}" | yq -p=json -N "${ACTIVE_REPLICASETS}"); then
+            if replicasets=$(k2 monitor-environment get replicasets -o json 2> "${error_file}" | yq -p=json -N "${ACTIVE_REPLICASETS}"); then
               while IFS='|' read -r owner replicaset_revision replicaset_ready; do
                 [[ -n "${owner}" ]] || continue
                 replicasets_of["${owner}"]+="${replicaset_revision}|${replicaset_ready}"$'\n'
@@ -527,7 +527,7 @@ while true; do
   unrecoverable=()
   not_stable=()
 
-  if seen=$(k get deployments,statefulsets,daemonsets,jobs,pods -o json 2> "${error_file}" | yq -p=json -N "${SEEN}"); then
+  if seen=$(k2 monitor-environment get deployments,statefulsets,daemonsets,jobs,pods -o json 2> "${error_file}" | yq -p=json -N "${SEEN}"); then
     judge "${seen}"
   else
     # Not known to be stable this round, and asked again in the next

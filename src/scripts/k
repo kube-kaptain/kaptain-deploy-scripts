@@ -2,26 +2,23 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
-# Namespace-locked kubectl wrapper. ENVIRONMENT is set as an env var
-# in the final environment image build.
-# Logs each invocation to the audit directory before executing.
+# Namespace-locked kubectl wrapper, for a person at a prompt. ENVIRONMENT is
+# set as an env var in the final environment image build.
+#
+# Each call is kept before it runs, in work/audit/kubectl/manual: one file a
+# call, holding the whole command, named manual- and when it was made as
+# seconds since the epoch to the microsecond. That is bash's own
+# EPOCHREALTIME, as it comes, so no two calls share a file and no process is
+# started to name one. The dir is there because init made it.
+#
+# The scripts use k2, which is the same but for taking the caller's name first
+# and keeping every call as a line in one file.
 set -euo pipefail
 
-AUDIT_DIR="/kd/work/audit/kubectl"
+AUDIT_DIR="/kd/work/audit/kubectl/manual"
 
-# Identify the calling script or shell
-caller="$(ps -o comm= -p ${PPID} 2>/dev/null || true)"
-[[ -z "${caller}" ]] && caller="FAILED_TO_GET_CALLER"
-
-# Timestamp that sorts correctly: YYYY-MM-DD_HH-MM-SS
-timestamp="$(date '+%Y-%m-%d_%H-%M-%S')"
-
-# Build the full command for logging
 # shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build
-full_cmd="kubectl -n ${ENVIRONMENT} $*"
-
-# Record the command to the audit directory
-echo "${full_cmd}" > "${AUDIT_DIR}/${timestamp}_${caller}"
+echo "kubectl -n ${ENVIRONMENT} $*" > "${AUDIT_DIR}/manual-${EPOCHREALTIME}"
 
 # Replace this process with kubectl
 exec kubectl -n "${ENVIRONMENT}" "$@"

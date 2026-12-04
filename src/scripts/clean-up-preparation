@@ -121,7 +121,7 @@ ask_api_resources() {
   shift 2
   local try=1
   while true; do
-    if k api-resources "$@" > "${answer}" 2> "${api_errors}.try"; then
+    if k2 clean-up-preparation api-resources "$@" > "${answer}" 2> "${api_errors}.try"; then
       rm -f "${api_errors}.try"
       break
     fi

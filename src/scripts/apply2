@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#
+# Apply a file or a dir the same way a deploy does. For the scripts: the caller
+# says who it is first, and it goes through k2, which keeps a line for the call
+# under that name. Anything after the path goes to kubectl as it is: -o json,
+# say, to be given the object as applied.
+#
+# Usage: apply2 <caller> <path> [kubectl arguments]
+#
+# apply is the same for use by hand, and takes no caller.
+set -euo pipefail
+
+exec k2 "$1" apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" -R -f "$2" "${@:3}"

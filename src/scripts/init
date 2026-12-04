@@ -6,16 +6,20 @@
 # complete-key-rotation, and whatever comes to be run first in a container
 # after them.
 #
-# The steps they call, and k above all, assume their dirs are there and do not
-# look. k is called too often to check each time whether it has somewhere to
-# write its audit file: it writes, and fails if it cannot. So that the dirs are
-# there is settled here, once, and an entry point that calls this first cannot
-# get it wrong.
+# The steps they call, and k2 above all, assume their dirs are there and do not
+# look. k2 is called too often to check each time whether it has somewhere to
+# write its line: it writes, and fails if it cannot. So that the dirs are there
+# is settled here, once, and an entry point that calls this first cannot get it
+# wrong.
 #
-#   work/manifests       the complete tree, as prepare-manifests copies it in
-#   work/decrypted       the decrypted secret values
-#   work/audit           what each step keeps of what it did
-#   work/audit/kubectl   one file for every call of k
+#   work/manifests              the complete tree, as prepare-manifests copies
+#                               it in
+#   work/decrypted              the decrypted secret values
+#   work/audit                  what each step keeps of what it did
+#   work/audit/kubectl          a line in calls.log for every call of k2, which
+#                               is how the scripts call kubectl
+#   work/audit/kubectl/manual   a file for every call of k, which is how a
+#                               person does
 #
 # A step that keeps a dir of its own still makes it itself. This is for what
 # has to be there before any of them runs.
@@ -26,4 +30,4 @@ set -euo pipefail
 work="${RUN_BASE_PATH:-/kd}/work"
 
 log "Initialising structure..."
-mkdir -p "${work}/manifests" "${work}/decrypted" "${work}/audit/kubectl"
+mkdir -p "${work}/manifests" "${work}/decrypted" "${work}/audit/kubectl/manual"

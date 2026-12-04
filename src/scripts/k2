@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
+#
+# kubectl for the scripts: locked to the environment's namespace, as k is, and
+# keeping a line for every call that says who made it.
+#
+#   k2 <caller> <kubectl arguments>
+#
+# The caller is the name of the script making the call, given by that script.
+# Every call adds one line to work/audit/kubectl/calls.log: when, as seconds
+# since the epoch to the microsecond, the caller, and the whole command as
+# kubectl was given it.
+#
+#   1796384964.577058 validate-manifests kubectl -n run-omg get --raw /api/v1
+#
+# It is called hundreds of times in a deploy, so it does nothing a shell cannot
+# do by itself: no process is started but kubectl, and nothing is checked. The
+# time is bash's own EPOCHREALTIME, as it comes. The dir it writes to is there
+# because init made it, which every entry point runs first. A call without a
+# caller runs kubectl without its first word, which kubectl refuses.
+#
+# k is the same for a person at a prompt, and takes no caller.
+set -euo pipefail
+
+# shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build
+printf '%s %s kubectl -n %s %s\n' "${EPOCHREALTIME}" "$1" "${ENVIRONMENT}" "${*:2}" >> "${RUN_BASE_PATH:-/kd}/work/audit/kubectl/calls.log"
+
+exec kubectl -n "${ENVIRONMENT}" "${@:2}"

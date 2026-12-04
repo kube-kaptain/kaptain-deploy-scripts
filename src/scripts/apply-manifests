@@ -24,7 +24,7 @@ apply_log="${audit_dir}/apply.log"
 began=$(date -u '+%s')
 echo "${began}" > "${base}/work/main-deploy-began"
 
-if k apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" -R -f "${deploy_dir}/" > "${apply_log}" 2>&1; then
+if k2 apply-manifests apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" -R -f "${deploy_dir}/" > "${apply_log}" 2>&1; then
   took=$(( $(date -u '+%s') - began ))
   notify-info "Main deploy performed in $(seconds_said "${took}")."
 else

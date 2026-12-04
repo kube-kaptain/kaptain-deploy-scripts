@@ -106,7 +106,7 @@ write_started() {
   fi
   local keys
   keys="\"version\":$(deploy_state_string "${this_version}"),\"state\":\"deploying\",\"phase\":$(deploy_state_string "${phase}"),\"lock\":null,\"holder\":$(deploy_state_string "${this_pod}"),\"started\":\"${now}\",\"updated\":\"${now}\",\"failed-phase\":null,\"exit-code\":null"
-  k patch configmap "${name}" --type merge -p "{${condition}\"data\":{${keys}}}" >> "${audit_log}" 2> "${write_errors}"
+  k2 claim-deploy patch configmap "${name}" --type merge -p "{${condition}\"data\":{${keys}}}" >> "${audit_log}" 2> "${write_errors}"
 }
 
 began=$(date -u '+%s')
@@ -114,7 +114,7 @@ waited_for=""
 took_over=false
 
 while true; do
-  if ! recorded=$(k get configmap "${name}" -o json 2> "${read_errors}"); then
+  if ! recorded=$(k2 claim-deploy get configmap "${name}" -o json 2> "${read_errors}"); then
     if grep -q "(NotFound)" "${read_errors}"; then
       # The first deploy of all: there is no deploy state yet, so it is made
       if ! deploy_state_create "${audit_log}"; then

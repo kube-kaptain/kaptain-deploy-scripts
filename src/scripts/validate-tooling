@@ -75,10 +75,10 @@ check_binary sha256sum
 echo ""
 echo "Bash version:"
 checked=$((checked + 1))
-if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
-  echo "  OK: bash ${BASH_VERSION} (4+ required)"
+if [[ "${BASH_VERSINFO[0]}" -ge 5 ]]; then
+  echo "  OK: bash ${BASH_VERSION} (5+ required)"
 else
-  echo "  FAIL: bash ${BASH_VERSION} (4+ required)" >&2
+  echo "  FAIL: bash ${BASH_VERSION} (5+ required)" >&2
   failures=$((failures + 1))
 fi
 
@@ -91,6 +91,10 @@ check_bash_feature "regex match operator" '[[ "Hello" =~ ^He ]]'
 check_bash_feature "process substitution" 'read -r line < <(echo test); [[ "${line}" == "test" ]]'
 check_bash_feature "globstar" 'shopt -s globstar'
 check_bash_feature "nullglob" 'shopt -s nullglob'
+# What k and k2 mark every call with: the time to the microsecond, with no
+# process started to ask for it
+# shellcheck disable=SC2016 # Single quotes intentional - code passed to subshell
+check_bash_feature "EPOCHREALTIME (time to the microsecond)" '[[ "${EPOCHREALTIME}" =~ ^[0-9]+[.,][0-9]{6}$ ]]'
 
 echo ""
 echo "Tool behaviour:"

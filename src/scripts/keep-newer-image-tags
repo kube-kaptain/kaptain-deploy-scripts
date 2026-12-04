@@ -59,7 +59,7 @@ for file in "${set_dir}"/**/*.yaml; do
     # Fetched once, and only for a file that declares a tagged image
     if [[ "${live_fetched}" == "false" ]]; then
       live_fetched=true
-      if ! k get -f "${file}" -o yaml > "${live}" 2> "${live}.err"; then
+      if ! k2 keep-newer-image-tags get -f "${file}" -o yaml > "${live}" 2> "${live}.err"; then
         rm -f "${live}"
         if grep -q "(NotFound)" "${live}.err"; then
           rm -f "${live}.err"

@@ -114,7 +114,7 @@ awk -F'|' '$1 != "Job"' "${to_check}" > "${long_running}"
 # 4. The restart count and uid of every live pod of a long-running workload.
 # One read of the namespace's pods, then each workload picks its own out of it.
 # shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment
-if ! pods=$(k get pods -o json | yq -p=json -N "${LIVE_PODS}"); then
+if ! pods=$(k2 record-baseline get pods -o json | yq -p=json -N "${LIVE_PODS}"); then
   notify-error "Could not read the pods in ${ENVIRONMENT} to record their restart counts"
   exit "${EXIT_CLUSTER_UNREADABLE}"
 fi
@@ -147,7 +147,7 @@ error_file="$(mktemp)"
 while IFS='|' read -r kind name file; do
   [[ "${kind}" == "Job" ]] || continue
 
-  if k get -f "${manifests_dir}/${file}" -o name > /dev/null 2> "${error_file}" < /dev/null; then
+  if k2 record-baseline get -f "${manifests_dir}/${file}" -o name > /dev/null 2> "${error_file}" < /dev/null; then
     continue
   fi
   if ! grep -q "(NotFound)" "${error_file}"; then

@@ -60,7 +60,7 @@ for file in "${set_dir}"/**/*.yaml; do
   wanted="${kept}.wanted.yaml"
   errors="${kept}.err"
 
-  if ! k get -f "${file}" -o yaml > "${live}" 2> "${errors}"; then
+  if ! k2 compare-set get -f "${file}" -o yaml > "${live}" 2> "${errors}"; then
     rm -f "${live}"
     if grep -q "(NotFound)" "${errors}"; then
       rm -f "${errors}"
@@ -72,7 +72,7 @@ for file in "${set_dir}"/**/*.yaml; do
     exit "${EXIT_CLUSTER_UNREADABLE}"
   fi
 
-  if ! k apply --dry-run=server --server-side --field-manager="$(field_manager)" -f "${file}" -o yaml > "${wanted}" 2> "${errors}"; then
+  if ! k2 compare-set apply --dry-run=server --server-side --field-manager="$(field_manager)" -f "${file}" -o yaml > "${wanted}" 2> "${errors}"; then
     # Not left behind unstripped: either could be a Secret
     rm -f "${live}" "${wanted}"
 

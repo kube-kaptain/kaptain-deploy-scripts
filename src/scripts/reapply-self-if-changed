@@ -129,7 +129,7 @@ hand_over() {
   job="${ENVIRONMENT}-reapply-$(date -u '+%s')"
   notify-info "Starting Job ${job} from our updated CronJob to carry on with the deploy. This one stops here."
 
-  if ! k create job --from="cronjob/${ENVIRONMENT}" "${job}" >> "${apply_log}" 2>&1; then
+  if ! k2 reapply-self-if-changed create job --from="cronjob/${ENVIRONMENT}" "${job}" >> "${apply_log}" 2>&1; then
     notify-error "Could not start Job ${job} from our updated CronJob - inspect ${apply_log}"
     exit "${EXIT_APPLY_REFUSED}"
   fi
@@ -158,7 +158,7 @@ reapply_reading_back() {
     exit "${EXIT_CLUSTER_UNREADABLE}"
   fi
 
-  if ! apply "${self_dir}" > "${apply_log}" 2>&1; then
+  if ! apply2 reapply-self-if-changed "${self_dir}" > "${apply_log}" 2>&1; then
     apply_failed "${apply_log}"
   fi
 
@@ -213,7 +213,7 @@ reapply_beside_keelson() {
   # Our CronJob is not in the cluster: nothing for keelson to have written to,
   # and whatever the apply makes of it is new
   if [[ -z "${live}" ]]; then
-    if ! apply "${self_dir}" > "${apply_log}" 2>&1; then
+    if ! apply2 reapply-self-if-changed "${self_dir}" > "${apply_log}" 2>&1; then
       apply_failed "${apply_log}"
     fi
     hand_over

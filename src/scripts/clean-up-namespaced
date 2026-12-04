@@ -186,7 +186,7 @@ if [[ -z "${resources}" ]]; then
 fi
 
 # What is live, of those kinds only
-if ! live=$(k get "${resources}" -o json 2> "${work_dir}/live.err" | yq -p=json -N "${LIVE}"); then
+if ! live=$(k2 clean-up-namespaced get "${resources}" -o json 2> "${work_dir}/live.err" | yq -p=json -N "${LIVE}"); then
   notify-error "Could not read what is in the namespace - inspect ${work_dir}/live.err"
   exit "${EXIT_CLUSTER_UNREADABLE}"
 fi
@@ -229,7 +229,7 @@ while IFS='|' read -r kind api_version name owner volume secret_type labels anno
   if [[ "${kind}|${group}" == "PersistentVolumeClaim|" ]]; then
     reclaim=""
     if [[ -n "${volume}" ]]; then
-      reclaim=$(k get persistentvolume "${volume}" -o json 2> /dev/null | yq -p=json '.spec.persistentVolumeReclaimPolicy // ""') || reclaim=""
+      reclaim=$(k2 clean-up-namespaced get persistentvolume "${volume}" -o json 2> /dev/null | yq -p=json '.spec.persistentVolumeReclaimPolicy // ""') || reclaim=""
     fi
     if [[ "${reclaim}" != "Retain" ]]; then
       printf '%s|%s|removing it could destroy its data: volume %s, reclaim policy %s\n' "${kind}" "${name}" "${volume:-none}" "${reclaim:-not known}" >> "${left_alone_file}"
@@ -282,7 +282,7 @@ fi
 removed=()
 failed=()
 while IFS='|' read -r kind name resource; do
-  if k delete "${resource}" "${name}" --timeout="${delete_timeout}s" >> "${work_dir}/delete.log" 2>&1 < /dev/null; then
+  if k2 clean-up-namespaced delete "${resource}" "${name}" --timeout="${delete_timeout}s" >> "${work_dir}/delete.log" 2>&1 < /dev/null; then
     removed+=("${kind} ${name}")
   else
     failed+=("${kind} ${name}")

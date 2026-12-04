@@ -125,7 +125,7 @@ reapply_child() {
   # Nothing of the child's that keelson could be writing to: the whole set in
   # one apply
   if [[ -z "${live}" ]]; then
-    if ! apply "${child_dir}" > "${apply_log}" 2>&1; then
+    if ! apply2 reapply-seeds-if-changed "${child_dir}" > "${apply_log}" 2>&1; then
       notify-error "Reapplying the ${child} manifests failed - inspect ${apply_log}"
       exit "${EXIT_APPLY_REFUSED}"
     fi
@@ -157,7 +157,7 @@ reapply_child() {
   # The deployer CronJob is named for the child, so that is its name
   local job
   job="${child}-reapply-$(date -u '+%s')"
-  if ! k create job --from="cronjob/${child}" "${job}" >> "${apply_log}" 2>&1; then
+  if ! k2 reapply-seeds-if-changed create job --from="cronjob/${child}" "${job}" >> "${apply_log}" 2>&1; then
     notify-error "Could not start Job ${job} from the ${child} CronJob - inspect ${apply_log}"
     exit "${EXIT_APPLY_REFUSED}"
   fi

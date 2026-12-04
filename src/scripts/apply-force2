@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#
+# Apply a file or a dir similarly to the way deploy does, but forces conflicts to retake ownership.
+# For the scripts: the caller says who it is first, and it goes through k2, which keeps a line for
+# the call under that name. Anything after the path goes to kubectl as it is.
+#
+# Usage: apply-force2 <caller> <path> [kubectl arguments]
+#
+# apply-force is the same for use by hand, and takes no caller.
+set -euo pipefail
+
+exec k2 "$1" apply --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}" --force-conflicts -R -f "$2" "${@:3}"

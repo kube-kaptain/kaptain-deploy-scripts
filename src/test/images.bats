@@ -38,48 +38,98 @@ teardown() {
   [ -f "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-before-sorted" ]
 }
 
-@test "scan-images queries multiple workload types" {
-  run scan-images "after"
-  [ "$status" -eq 0 ]
-  # Should query deployments, statefulsets, daemonsets, jobs, cronjobs, replicasets, pods
-  grep -q "deployments" "${TEST_RUN_BASE}/work/k-commands.log"
-  grep -q "pods" "${TEST_RUN_BASE}/work/k-commands.log"
+# Something in the namespace, as the cluster would give it: a name to keep it
+# under, and the object as JSON
+live() {
+  mkdir -p "${TEST_RUN_BASE}/work/mock-k-cluster/namespace"
+  printf '%s' "$2" > "${TEST_RUN_BASE}/work/mock-k-cluster/namespace/$1"
 }
 
-@test "scan-images extracts images from k output" {
-  # Mock k to return some images
-  cat > "${TEST_MOCK_BIN}/k" << 'MOCK'
-#!/usr/bin/env bash
-echo "$@" >> "${RUN_BASE_PATH}/work/k-commands.log"
-if [[ "$*" == *"deployments"* ]]; then
-  echo "nginx:1.25 redis:7.0"
-elif [[ "$*" == *"pods"* ]]; then
-  echo "busybox:latest"
-fi
-MOCK
-  chmod +x "${TEST_MOCK_BIN}/k"
+# A workload with its pod template where a Deployment has it: kind, name, and
+# the images of its containers
+workload_running() {
+  local kind="$1"
+  local name="$2"
+  shift 2
+  local containers=""
+  local image
+  for image in "$@"; do
+    containers+="${containers:+,}{\"name\":\"c\",\"image\":\"${image}\"}"
+  done
+  live "${kind}-${name}" "{\"kind\":\"${kind}\",\"metadata\":{\"name\":\"${name}\"},\"spec\":{\"template\":{\"spec\":{\"containers\":[${containers}]}}}}"
+}
 
+sorted() {
+  cat "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-$1-sorted"
+}
+
+@test "scan-images asks the cluster once, for every kind that runs images" {
+  run scan-images "after"
+  [ "$status" -eq 0 ]
+  [ "$(<"${TEST_RUN_BASE}/work/k-commands.log")" = "get deployments,statefulsets,daemonsets,jobs,cronjobs,replicasets,pods -o json" ]
+}
+
+@test "scan-images takes the images of every workload kind's containers" {
+  workload_running Deployment api ghcr.io/org/api:1.2.3 envoy:1.30
+  workload_running StatefulSet db postgres:16
+  workload_running DaemonSet agent ghcr.io/org/agent:4
+  workload_running Job migrate ghcr.io/org/migrate:5
+  live CronJob-nightly '{"kind":"CronJob","metadata":{"name":"nightly"},"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"c","image":"ghcr.io/org/reports:2.0"}]}}}}}}'
   run scan-images "test"
   [ "$status" -eq 0 ]
-  grep -q "nginx:1.25" "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-test-sorted"
-  grep -q "redis:7.0" "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-test-sorted"
-  grep -q "busybox:latest" "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-test-sorted"
+  [ "$(sorted test)" = "envoy:1.30
+ghcr.io/org/agent:4
+ghcr.io/org/api:1.2.3
+ghcr.io/org/migrate:5
+ghcr.io/org/reports:2.0
+postgres:16" ]
+}
+
+@test "scan-images takes init and ephemeral containers' images as well as the containers'" {
+  live Deployment-api '{"kind":"Deployment","metadata":{"name":"api"},"spec":{"template":{"spec":{"initContainers":[{"name":"wait","image":"busybox:1.36"}],"containers":[{"name":"main","image":"ghcr.io/org/api:1.2.3"}]}}}}'
+  live Pod-api-1 '{"kind":"Pod","metadata":{"name":"api-1"},"spec":{"initContainers":[{"name":"wait","image":"busybox:1.35"}],"containers":[{"name":"main","image":"ghcr.io/org/api:1.2.2"}],"ephemeralContainers":[{"name":"debug","image":"debug-tools:latest"}]}}'
+  run scan-images "test"
+  [ "$status" -eq 0 ]
+  [ "$(sorted test)" = "busybox:1.35
+busybox:1.36
+debug-tools:latest
+ghcr.io/org/api:1.2.2
+ghcr.io/org/api:1.2.3" ]
+}
+
+@test "scan-images takes a ReplicaSet's images only when nothing owns it" {
+  live ReplicaSet-owned '{"kind":"ReplicaSet","metadata":{"name":"api-5d7f9c6b8","ownerReferences":[{"kind":"Deployment","name":"api"}]},"spec":{"template":{"spec":{"containers":[{"name":"main","image":"ghcr.io/org/api:on-its-way-out"}]}}}}'
+  live ReplicaSet-alone '{"kind":"ReplicaSet","metadata":{"name":"standalone"},"spec":{"template":{"spec":{"containers":[{"name":"main","image":"ghcr.io/org/standalone:9"}]}}}}'
+  run scan-images "test"
+  [ "$status" -eq 0 ]
+  [ "$(sorted test)" = "ghcr.io/org/standalone:9" ]
 }
 
 @test "scan-images deduplicates images in sorted output" {
-  # Mock k to return duplicate images
-  cat > "${TEST_MOCK_BIN}/k" << 'MOCK'
-#!/usr/bin/env bash
-echo "$@" >> "${RUN_BASE_PATH}/work/k-commands.log"
-echo "nginx:1.25 nginx:1.25 nginx:1.25"
-MOCK
-  chmod +x "${TEST_MOCK_BIN}/k"
-
+  workload_running Deployment api nginx:1.25 nginx:1.25
+  workload_running StatefulSet web nginx:1.25
+  live Pod-api-1 '{"kind":"Pod","metadata":{"name":"api-1"},"spec":{"containers":[{"name":"main","image":"nginx:1.25"}]}}'
   run scan-images "test"
   [ "$status" -eq 0 ]
-  local count
-  count=$(grep -c "nginx:1.25" "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-test-sorted")
-  [ "${count}" -eq 1 ]
+  [ "$(sorted test)" = "nginx:1.25" ]
+  [ "$(wc -l < "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-test-unsorted")" -eq 4 ]
+}
+
+@test "scan-images finds no images in a namespace that runs nothing" {
+  run scan-images "test"
+  [ "$status" -eq 0 ]
+  [ ! -s "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-test-sorted" ]
+  [ ! -s "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-test-unsorted" ]
+  grep -qF "Extracted 0 unique images" "${TEST_RUN_BASE}/work/container.log"
+}
+
+@test "scan-images carries on with no images, saying so in the log, when the cluster cannot be read" {
+  mkdir -p "${TEST_RUN_BASE}/work/mock-k-cluster"
+  touch "${TEST_RUN_BASE}/work/mock-k-cluster/namespace-fails"
+  run scan-images "test"
+  [ "$status" -eq 0 ]
+  [ ! -s "${TEST_RUN_BASE}/work/baseline/oci-images/oci-images-test-sorted" ]
+  grep -qF "Could not read what is running to scan its images: Error from server (Forbidden)" "${TEST_RUN_BASE}/work/container.log"
 }
 
 # notify-images-changed tests

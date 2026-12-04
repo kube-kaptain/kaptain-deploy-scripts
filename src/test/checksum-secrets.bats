@@ -98,6 +98,73 @@ name_in() {
   [ "$status" -eq 0 ]
 }
 
+# The usual case is a tree with nothing marked in it, and that has to be found
+# out without reading every file by itself
+
+# A yq that writes down each time it is run, then is the real one
+count_runs_of_yq() {
+  local real
+  real="$(command -v yq)"
+  cat > "${TEST_MOCK_BIN}/yq" << MOCK
+#!/usr/bin/env bash
+echo "yq" >> "\${RUN_BASE_PATH}/work/yq-runs.log"
+exec "${real}" "\$@"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/yq"
+}
+
+@test "checksum-secrets reads the whole tree once, not a file at a time, to find that nothing is marked" {
+  local number
+  for number in 1 2 3 4 5 6; do
+    write_secret "${tree}/set-${number}/secret.yaml" "my-app-${number}-x2y5z"
+    write_deployment_using "${tree}/set-${number}/deployment.yaml" "my-app-${number}-x2y5z"
+  done
+  count_runs_of_yq
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "${TEST_RUN_BASE}/work/yq-runs.log")" -eq 1 ]
+  grep -qF "No Secrets are waiting for a checksum name - nothing to do" "${TEST_RUN_BASE}/work/container.log"
+}
+
+@test "checksum-secrets still finds the one marked Secret among many files that are not" {
+  local number
+  for number in 1 2 3 4 5 6; do
+    write_secret "${tree}/set-${number}/secret.yaml" "my-app-${number}-x2y5z"
+  done
+  write_secret "${tree}/set-4/secret-late.yaml" "my-app-late-secret-checksum"
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+  [[ "$(name_in "${tree}/set-4/secret-late.yaml")" =~ ^my-app-late-[a-z2-7]{5}$ ]]
+}
+
+@test "checksum-secrets still fails on another kind's marker among many files that carry none" {
+  local number
+  for number in 1 2 3; do
+    write_secret "${tree}/set-${number}/secret.yaml" "my-app-${number}-x2y5z"
+  done
+  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: my-app-configmap-checksum\n' > "${tree}/set-2/configmap.yaml"
+  run checksum-secrets
+  [ "$status" -eq 69 ]
+  grep -qxF "  set-2/configmap.yaml: ConfigMap my-app-configmap-checksum" "${TEST_RUN_BASE}/work/notifications.log"
+}
+
+@test "checksum-secrets finds a marked Secret in a dot dir, which the library reads too" {
+  write_secret "${tree}/.hidden/secret.yaml" "my-app-secret-checksum"
+  write_secret "${tree}/secret-plain.yaml" "my-app-x2y5z"
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+  [[ "$(name_in "${tree}/.hidden/secret.yaml")" =~ ^my-app-[a-z2-7]{5}$ ]]
+}
+
+@test "checksum-secrets falls back to reading a file at a time when the tree cannot be read in one go, and still finds nothing marked" {
+  write_secret "${tree}/secret.yaml" "my-app-x2y5z"
+  # Not YAML at all: the one read of everything fails on it
+  printf 'kind: [unclosed\n  - : :\n\t' > "${tree}/kind-only-inside-unreadable.yaml"
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+  grep -qF "No Secrets are waiting for a checksum name - nothing to do" "${TEST_RUN_BASE}/work/container.log"
+}
+
 # Naming
 
 @test "checksum-secrets replaces the marker in a Secret's name with a hash of the length the build set" {

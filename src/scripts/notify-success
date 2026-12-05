@@ -12,6 +12,8 @@ set -euo pipefail
 source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 # shellcheck source=src/scripts/lib/timestamp.bash
 source "${RUN_BASE_PATH:-/kd}/bin/lib/timestamp.bash"
+# shellcheck source=src/scripts/lib/notify-caller.bash
+source "${RUN_BASE_PATH:-/kd}/bin/lib/notify-caller.bash"
 
 if [[ $# -eq 0 ]]; then
   echo "Usage: notify-success <message>" >&2
@@ -22,20 +24,8 @@ fi
 message="$*"
 script_dir="${RUN_BASE_PATH:-/kd}/bin"
 
-# Identify calling script name for echo providers
-# Get parent's full command line, skip interpreter if present, basename it
-NOTIFY_CALLER=$(ps -o args= -p ${PPID} 2>/dev/null | # Full command line of the caller passed into awk:
-  awk '{
-         # Skip any interpreter, get the script path
-         cmd = ($1 ~ /(bash|sh)$/) ? $2 : $1
-
-         # Split the path on /
-         n = split(cmd, parts, "/")
-
-         # Print the last segment (the basename)
-         print parts[n]
-       }') || true
-export NOTIFY_CALLER="${NOTIFY_CALLER:-UNKNOWN_CALLER}"
+# The name of the script that called, for the echo providers to put on the line
+find_notify_caller
 
 # Allow the post-build env image check to skip any installed notify plugins
 # without configuration available
@@ -43,7 +33,7 @@ if [[ "${NOTIFY_ECHO_ONLY:-}" == "true" ]]; then
   exec "${script_dir}/notify-success-echo" "${message}"
 fi
 
-start_time=$(date +%s)
+start_time=${EPOCHSECONDS}
 threshold="${NOTIFY_TOO_SLOW_THRESHOLD:-10}"
 
 # Find and execute all notify-success-* provider scripts
@@ -53,7 +43,7 @@ for provider in "${script_dir}"/notify-success-*; do
 done
 
 # Check if notifications took too long
-elapsed=$(( $(date +%s) - start_time ))
+elapsed=$(( EPOCHSECONDS - start_time ))
 if [[ "${elapsed}" -ge "${threshold}" ]]; then
   # Fan out directly to notify-warning-* to avoid recursion through dispatcher
   for provider in "${script_dir}"/notify-warning-*; do

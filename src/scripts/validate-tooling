@@ -68,7 +68,6 @@ check_binary mkdir
 check_binary cat
 check_binary date
 check_binary sleep
-check_binary ps
 check_binary printf
 check_binary sha256sum
 

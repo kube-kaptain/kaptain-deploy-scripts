@@ -30,7 +30,9 @@
 # Excluded, and why:
 #
 #   - Clean up decides about it itself (built in). ConfigMap, Secret and Job
-#     accumulate and have retention rules of their own. Namespace is overseen
+#     accumulate and have retention rules of their own. A Job is one of those
+#     only when a deploy of this environment applied it: clean-up-namespaced
+#     asks for Jobs as well and removes any other. Namespace is overseen
 #     separately by a run-platform. CustomResourceDefinition is never removed
 #     for no longer being declared: removing one removes every resource of its
 #     kind in the cluster.

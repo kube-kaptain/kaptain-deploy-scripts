@@ -24,6 +24,7 @@ setup() {
   K_LOG="${TEST_RUN_BASE}/work/k-commands.log"
   POLICY_FILE="${CLEANUP}/cleanup-policy.yaml"
   cat > "${CLEANUP}/eligible-namespaced" << 'EOF'
+CronJob|batch|cronjobs.batch|namespaced|true
 Deployment|apps|deployments.apps|namespaced|true
 PersistentVolumeClaim||persistentvolumeclaims|namespaced|true
 Pod||pods|namespaced|true
@@ -32,7 +33,15 @@ ServiceAccount||serviceaccounts|namespaced|true
 Service||services|namespaced|true
 Widget|example.org|widgets.example.org|namespaced|true
 EOF
+  # What is not looked at in the ordinary way: two kinds clean up decides
+  # about itself, and one a file names
+  cat > "${CLEANUP}/excluded-kinds" << 'EOF'
+ConfigMap||configmaps|namespaced|true|accumulates|built in
+Job|batch|jobs.batch|namespaced|true|accumulates|built in
+Lease|coordination.k8s.io|leases.coordination.k8s.io|namespaced|true|only ever generated|default.txt
+EOF
   : > "${CLEANUP}/declared-namespaced"
+  : > "${CLEANUP}/declared-cluster-scoped"
   # Something is always declared: with nothing, the script refuses
   declared Deployment apps api
   policy dryrun
@@ -63,17 +72,37 @@ declared() {
   echo "$1|$2|$3|$3/${1,,}.yaml" >> "${CLEANUP}/declared-namespaced"
 }
 
-# Something in the namespace: its kind, its apiVersion and its name. In front
-# of it: OWNED=true is one something else made, LABELS=key=value,key=value the
-# labels it carries, ANNOTATIONS=key,key the annotations it carries and
-# VOLUME=<name> the volume a claim is bound to.
+# Something declared and cluster-scoped: its kind, API group and name
+declared_cluster_scoped() {
+  echo "$1|$2|$3|$3/${1,,}.yaml" >> "${CLEANUP}/declared-cluster-scoped"
+}
+
+# Something in the namespace: its kind, its apiVersion and its name. Its uid is
+# uid-<kind>-<name>. In front of it:
+#
+#   OWNERS="<kind> <apiVersion> <name>[ <uid>];..."   the owner references it
+#       carries. The uid is the one live gives that owner, unless one is given.
+#   APPLIED_BY=<field manager>    who applied it. OURS is the field manager a
+#       deploy of this environment applies under.
+#   LABELS=key=value,key=value    the labels it carries
+#   ANNOTATIONS=key,key           the annotations it carries
+#   VOLUME=<name>                 the volume a claim is bound to
+OURS="kaptain/env/run-omg"
 live() {
   local kind="$1"
   local api_version="$2"
   local name="$3"
   local owner=""
-  if [[ "${OWNED:-false}" == "true" ]]; then
-    owner=',"ownerReferences":[{"kind":"Something","name":"else"}]'
+  if [[ -n "${OWNERS:-}" ]]; then
+    local owner_kind owner_api_version owner_name owner_uid
+    while IFS=' ' read -r owner_kind owner_api_version owner_name owner_uid; do
+      owner+="${owner:+,}{\"apiVersion\":\"${owner_api_version}\",\"kind\":\"${owner_kind}\",\"name\":\"${owner_name}\",\"uid\":\"${owner_uid:-uid-${owner_kind}-${owner_name}}\"}"
+    done <<< "${OWNERS//;/$'\n'}"
+    owner=",\"ownerReferences\":[${owner}]"
+  fi
+  local applied_by=""
+  if [[ -n "${APPLIED_BY:-}" ]]; then
+    applied_by=",\"managedFields\":[{\"manager\":\"${APPLIED_BY}\",\"operation\":\"Apply\"}]"
   fi
   local labels=""
   local pair
@@ -95,8 +124,8 @@ live() {
     spec="{\"volumeName\":\"${VOLUME}\"}"
   fi
   mkdir -p "${CLUSTER}/namespace"
-  printf '{"apiVersion":"%s","kind":"%s","metadata":{"name":"%s"%s%s%s},"spec":%s}' \
-    "${api_version}" "${kind}" "${name}" "${owner}" "${labels}" "${annotations}" "${spec}" \
+  printf '{"apiVersion":"%s","kind":"%s","metadata":{"name":"%s","uid":"uid-%s-%s"%s%s%s%s},"spec":%s}' \
+    "${api_version}" "${kind}" "${name}" "${kind}" "${name}" "${owner}" "${applied_by}" "${labels}" "${annotations}" "${spec}" \
     > "${CLUSTER}/namespace/${kind}-${api_version//\//_}-${name}"
 }
 
@@ -165,10 +194,10 @@ delete widgets.example.org stray --timeout=120s" ]
   grep -qF "Clean up found nothing to remove in the namespace (policy enabled)" "${TEST_RUN_BASE}/work/container.log"
 }
 
-@test "clean-up-namespaced asks once, for the eligible kinds and no others" {
+@test "clean-up-namespaced asks once, for the eligible kinds and Job and no others" {
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ "$(<"${K_LOG}")" = "get deployments.apps,persistentvolumeclaims,pods,replicasets.apps,serviceaccounts,services,widgets.example.org -o json" ]
+  [ "$(<"${K_LOG}")" = "get cronjobs.batch,deployments.apps,persistentvolumeclaims,pods,replicasets.apps,serviceaccounts,services,widgets.example.org,jobs.batch -o json" ]
 }
 
 @test "clean-up-namespaced takes no notice of something of a kind it did not ask for" {
@@ -190,17 +219,25 @@ delete widgets.example.org stray --timeout=120s" ]
   grep -qxF -- "delete services old-api --timeout=7s" "${K_LOG}"
 }
 
-@test "clean-up-namespaced keeps its working: what was live, what a rule kept and the candidates" {
+@test "clean-up-namespaced keeps its working: what was live, every owner reference, what was kept, what goes with its owner and the candidates" {
+  live Deployment apps/v1 api
   live Service v1 old-api
   live ServiceAccount v1 default
-  OWNED=true live Pod v1 api-7c9d8f5b6-x2k4q
+  OWNERS="Deployment apps/v1 api" live ReplicaSet apps/v1 api-7c9d8f5b6
+  live Deployment apps/v1 old-api
+  OWNERS="Deployment apps/v1 old-api" live ReplicaSet apps/v1 old-api-5d4c3b2a1
+  OWNERS="ReplicaSet apps/v1 gone-1a2b3c4d5" live Pod v1 gone-1a2b3c4d5-z9y8x
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ "$(<"${WORKING}/candidates")" = "Service|old-api|services" ]
-  [ "$(<"${WORKING}/left-alone")" = "Pod|api-7c9d8f5b6-x2k4q|owned by Something else
+  [ "$(<"${WORKING}/candidates")" = "Deployment|old-api|deployments.apps
+Pod|gone-1a2b3c4d5-z9y8x|pods
+Service|old-api|services" ]
+  [ "$(<"${WORKING}/left-alone")" = "ReplicaSet|api-7c9d8f5b6|owned by Deployment api
 ServiceAccount|default|every namespace has one (default.txt)" ]
-  grep -qF "Pod|v1|api-7c9d8f5b6-x2k4q|Something else|" "${WORKING}/live"
-  grep -qF "Service|v1|old-api||" "${WORKING}/live"
+  [ "$(<"${WORKING}/goes-with-its-owner")" = "ReplicaSet|old-api-5d4c3b2a1|goes when Deployment old-api does" ]
+  [ "$(<"${WORKING}/owners-not-gone-by")" = "Pod|gone-1a2b3c4d5-z9y8x|owner ReplicaSet gone-1a2b3c4d5 does not exist" ]
+  grep -qxF "ReplicaSet|apps/v1|api-7c9d8f5b6|uid-ReplicaSet-api-7c9d8f5b6|||||" "${WORKING}/live"
+  grep -qxF "uid-ReplicaSet-api-7c9d8f5b6|Deployment|apps/v1|api|uid-Deployment-api" "${WORKING}/owners"
 }
 
 @test "clean-up-namespaced lists on the console, in one message, everything it left alone that was not declared, and why" {
@@ -209,8 +246,8 @@ ServiceAccount|default|every namespace has one (default.txt)" ]
   declared Service "" api
   live Deployment apps/v1 api
   live Service v1 api
-  OWNED=true live ReplicaSet apps/v1 api-7c9d8f5b6
-  OWNED=true live Pod v1 api-7c9d8f5b6-x2k4q
+  OWNERS="Deployment apps/v1 api" live ReplicaSet apps/v1 api-7c9d8f5b6
+  OWNERS="ReplicaSet apps/v1 api-7c9d8f5b6" live Pod v1 api-7c9d8f5b6-x2k4q
   live ServiceAccount v1 default
   live Service v1 envoy-gateway
   VOLUME=pv-doomed live PersistentVolumeClaim v1 data-old-db-0
@@ -219,8 +256,8 @@ ServiceAccount|default|every namespace has one (default.txt)" ]
   [ "$status" -eq 0 ]
   [[ "$(<"${TEST_RUN_BASE}/work/container.log")" == *"LOG: Clean up left alone in the namespace: 5
   PersistentVolumeClaim data-old-db-0: removing it could destroy its data: volume pv-doomed, reclaim policy Delete
-  Pod api-7c9d8f5b6-x2k4q: owned by Something else
-  ReplicaSet api-7c9d8f5b6: owned by Something else
+  Pod api-7c9d8f5b6-x2k4q: owned by ReplicaSet api-7c9d8f5b6
+  ReplicaSet api-7c9d8f5b6: owned by Deployment api
   ServiceAccount default: every namespace has one (default.txt)
   Service envoy-gateway: listed in cleanUp.additionalResources"* ]]
   run grep -F "left alone" "${TEST_RUN_BASE}/work/notifications.log"
@@ -261,14 +298,284 @@ EOF
   [ "$(<"${WORKING}/candidates")" = "Deployment|api|deployments.example.org" ]
 }
 
-@test "clean-up-namespaced leaves alone anything something else owns" {
-  OWNED=true live ReplicaSet apps/v1 api-7c9d8f5b6
-  OWNED=true live Pod v1 api-7c9d8f5b6-x2k4q
+# What is owned
+#
+# An owner reference keeps a thing only when it leads, however far up, to
+# something declared. Anyone can write one onto anything, so one that leads
+# nowhere keeps nothing.
+
+@test "clean-up-namespaced leaves alone what something declared owns, all the way down" {
+  live Deployment apps/v1 api
+  OWNERS="Deployment apps/v1 api" live ReplicaSet apps/v1 api-7c9d8f5b6
+  OWNERS="ReplicaSet apps/v1 api-7c9d8f5b6" live Pod v1 api-7c9d8f5b6-x2k4q
   live Pod v1 hand-made
   run clean-up-namespaced
   [ "$status" -eq 0 ]
   [ "$(<"${SENT}")" = "INFO: Clean up would remove (dry run):
   Pod hand-made" ]
+  [ "$(<"${WORKING}/left-alone")" = "Pod|api-7c9d8f5b6-x2k4q|owned by ReplicaSet api-7c9d8f5b6
+ReplicaSet|api-7c9d8f5b6|owned by Deployment api" ]
+}
+
+@test "clean-up-namespaced does not remove what something being removed owns, and leaves that to Kubernetes" {
+  policy enabled
+  live Deployment apps/v1 old-api
+  OWNERS="Deployment apps/v1 old-api" live ReplicaSet apps/v1 old-api-5d4c3b2a1
+  OWNERS="ReplicaSet apps/v1 old-api-5d4c3b2a1" live Pod v1 old-api-5d4c3b2a1-q7w8e
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up removed:
+  Deployment old-api" ]
+  [ "$(grep -c -- "^delete " "${K_LOG}")" -eq 1 ]
+  [[ "$(<"${TEST_RUN_BASE}/work/container.log")" == *"LOG: Clean up leaves to Kubernetes what goes with its owner: 2
+  Pod old-api-5d4c3b2a1-q7w8e: goes when ReplicaSet old-api-5d4c3b2a1 does
+  ReplicaSet old-api-5d4c3b2a1: goes when Deployment old-api does"* ]]
+}
+
+@test "clean-up-namespaced removes something whose owner does not exist, and says on the console why the reference did not count" {
+  OWNERS="ReplicaSet apps/v1 gone-1a2b3c4d5" live Pod v1 gone-1a2b3c4d5-z9y8x
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up would remove (dry run):
+  Pod gone-1a2b3c4d5-z9y8x" ]
+  [[ "$(<"${TEST_RUN_BASE}/work/container.log")" == *"LOG: Clean up did not go by these owner references: 1
+  Pod gone-1a2b3c4d5-z9y8x: owner ReplicaSet gone-1a2b3c4d5 does not exist"* ]]
+}
+
+@test "clean-up-namespaced goes by an owner's uid, so a reference to a declared thing's name alone keeps nothing" {
+  live Deployment apps/v1 api
+  OWNERS="Deployment apps/v1 api uid-of-an-api-that-was" live ReplicaSet apps/v1 api-0000000000
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${WORKING}/candidates")" = "ReplicaSet|api-0000000000|replicasets.apps" ]
+  [ "$(<"${WORKING}/owners-not-gone-by")" = "ReplicaSet|api-0000000000|owner Deployment api does not exist" ]
+}
+
+@test "clean-up-namespaced removes something whose owner is there but not declared: the Namespace, or any ConfigMap" {
+  OWNERS="Namespace v1 run-omg" live Pod v1 claims-the-namespace
+  OWNERS="ConfigMap v1 kube-root-ca.crt" live Pod v1 claims-a-configmap
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up would remove (dry run):
+  Pod claims-a-configmap
+  Pod claims-the-namespace" ]
+  [ "$(<"${WORKING}/owners-not-gone-by")" = "Pod|claims-a-configmap|owner ConfigMap kube-root-ca.crt is not declared
+Pod|claims-the-namespace|owner Namespace run-omg is not declared" ]
+}
+
+@test "clean-up-namespaced leaves alone whatever a declared custom resource owns, and what that owns in turn" {
+  cat >> "${CLEANUP}/eligible-namespaced" << 'EOF'
+Gateway|gateway.networking.k8s.io|gateways.gateway.networking.k8s.io|namespaced|true
+EOF
+  declared Gateway gateway.networking.k8s.io edge
+  live Gateway gateway.networking.k8s.io/v1 edge
+  OWNERS="Gateway gateway.networking.k8s.io/v1 edge" live Deployment apps/v1 envoy-edge
+  OWNERS="Gateway gateway.networking.k8s.io/v1 edge" live Service v1 envoy-edge
+  OWNERS="Gateway gateway.networking.k8s.io/v1 edge" live ServiceAccount v1 envoy-edge
+  OWNERS="Deployment apps/v1 envoy-edge" live ReplicaSet apps/v1 envoy-edge-8b7a6c5d4
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ ! -e "${SENT}" ]
+  [ "$(<"${WORKING}/left-alone")" = "Deployment|envoy-edge|owned by Gateway edge
+ReplicaSet|envoy-edge-8b7a6c5d4|owned by Deployment envoy-edge
+ServiceAccount|envoy-edge|owned by Gateway edge
+Service|envoy-edge|owned by Gateway edge" ]
+}
+
+@test "clean-up-namespaced leaves alone what a declared custom resource it does not ask for owns: one that is cluster-scoped" {
+  declared_cluster_scoped GatewayClass gateway.networking.k8s.io edge
+  OWNERS="GatewayClass gateway.networking.k8s.io/v1 edge" live Deployment apps/v1 envoy-edge
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ ! -e "${SENT}" ]
+  [ "$(<"${WORKING}/left-alone")" = "Deployment|envoy-edge|owned by GatewayClass edge" ]
+}
+
+@test "clean-up-namespaced leaves alone what a custom resource of a kind a file says is never looked at owns" {
+  cat >> "${CLEANUP}/excluded-kinds" << 'EOF'
+Kafka|kafka.strimzi.io|kafkas.kafka.strimzi.io|namespaced|true|managed by another team|platform.txt
+EOF
+  OWNERS="Kafka kafka.strimzi.io/v1beta2 events" live Service v1 events-bootstrap
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ ! -e "${SENT}" ]
+  [ "$(<"${WORKING}/left-alone")" = "Service|events-bootstrap|owned by Kafka events" ]
+}
+
+@test "clean-up-namespaced does not take a kind of Kubernetes' own to own what its controller never makes, declared or not" {
+  declared ConfigMap "" settings
+  live Deployment apps/v1 api
+  OWNERS="Deployment apps/v1 api" live Pod v1 claims-the-deployment
+  OWNERS="ConfigMap v1 settings" live Service v1 claims-a-declared-configmap
+  OWNERS="Lease coordination.k8s.io/v1 leader" live Pod v1 claims-a-lease
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up would remove (dry run):
+  Pod claims-a-lease
+  Pod claims-the-deployment
+  Service claims-a-declared-configmap" ]
+  [ "$(<"${WORKING}/owners-not-gone-by")" = "Pod|claims-a-lease|owner Lease leader cannot own a Pod
+Pod|claims-the-deployment|owner Deployment api cannot own a Pod
+Service|claims-a-declared-configmap|owner ConfigMap settings cannot own a Service" ]
+}
+
+@test "owner_counts lets a kind of Kubernetes' own own just what its controller makes, and a custom resource anything" {
+  source "${SCRIPTS_DIR}/lib/clean-up.bash"
+  owner_counts Deployment apps ReplicaSet apps
+  owner_counts ReplicaSet apps Pod ""
+  owner_counts ReplicationController "" Pod ""
+  owner_counts StatefulSet apps Pod ""
+  owner_counts StatefulSet apps ControllerRevision apps
+  owner_counts StatefulSet apps PersistentVolumeClaim ""
+  owner_counts DaemonSet apps Pod ""
+  owner_counts DaemonSet apps ControllerRevision apps
+  owner_counts CronJob batch Job batch
+  owner_counts Job batch Pod ""
+  owner_counts Pod "" PersistentVolumeClaim ""
+  owner_counts Rollout argoproj.io ReplicaSet apps
+  owner_counts Gateway gateway.networking.k8s.io Deployment apps
+  owner_counts Widget example.org ConfigMap ""
+
+  run owner_counts Deployment apps Pod ""
+  [ "$status" -eq 1 ]
+  run owner_counts ConfigMap "" Service ""
+  [ "$status" -eq 1 ]
+  run owner_counts Namespace "" Pod ""
+  [ "$status" -eq 1 ]
+  run owner_counts Service "" Deployment apps
+  [ "$status" -eq 1 ]
+  run owner_counts Ingress networking.k8s.io Service ""
+  [ "$status" -eq 1 ]
+  # The same kind name in a group that is not Kubernetes' own is a custom resource
+  run owner_counts Deployment example.org Pod ""
+  [ "$status" -eq 0 ]
+}
+
+@test "clean-up-namespaced leaves alone what something the policy lists owns" {
+  policy dryrun "- kind: Deployment" "  name: legacy-*"
+  live Deployment apps/v1 legacy-api
+  OWNERS="Deployment apps/v1 legacy-api" live ReplicaSet apps/v1 legacy-api-6f5e4d3c2
+  OWNERS="ReplicaSet apps/v1 legacy-api-6f5e4d3c2" live Pod v1 legacy-api-6f5e4d3c2-m4n5b
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ ! -e "${SENT}" ]
+  [ "$(<"${WORKING}/left-alone")" = "Deployment|legacy-api|listed in cleanUp.additionalResources
+Pod|legacy-api-6f5e4d3c2-m4n5b|owned by ReplicaSet legacy-api-6f5e4d3c2
+ReplicaSet|legacy-api-6f5e4d3c2|owned by Deployment legacy-api" ]
+}
+
+@test "clean-up-namespaced leaves alone what a custom resource a file of resources never removed names owns" {
+  with_more_exclusions "Widget|example.org|name|kept-*|kept on purpose"
+  live Widget example.org/v1alpha1 kept-one
+  OWNERS="Widget example.org/v1alpha1 kept-one" live Service v1 made-for-kept-one
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ ! -e "${SENT}" ]
+  [ "$(<"${WORKING}/left-alone")" = "Service|made-for-kept-one|owned by Widget kept-one
+Widget|kept-one|kept on purpose (ours.txt)" ]
+}
+
+@test "clean-up-namespaced leaves alone something with several owners when any one of them keeps it" {
+  live Deployment apps/v1 api
+  OWNERS="Deployment apps/v1 gone;Deployment apps/v1 api" live ReplicaSet apps/v1 shared
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ ! -e "${SENT}" ]
+  [ "$(<"${WORKING}/left-alone")" = "ReplicaSet|shared|owned by Deployment api" ]
+}
+
+@test "clean-up-namespaced removes something itself when one owner is going and another stays, since Kubernetes would not" {
+  policy enabled
+  live Deployment apps/v1 old-api
+  OWNERS="Deployment apps/v1 old-api;Namespace v1 run-omg" live Service v1 half-owned
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up removed:
+  Deployment old-api
+  Service half-owned" ]
+}
+
+@test "clean-up-namespaced is not caught by two things that own each other" {
+  OWNERS="Service v1 second" live Service v1 first
+  OWNERS="Service v1 first" live Service v1 second
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${WORKING}/candidates")" = "Service|second|services" ]
+  [ "$(<"${WORKING}/goes-with-its-owner")" = "Service|first|goes when Service second does" ]
+  [ "$(<"${WORKING}/owners-not-gone-by")" = "Service|second|owner Service first is owned by this in turn" ]
+}
+
+# Jobs
+#
+# Clean up asks for Jobs itself. One a deploy of this environment applied
+# carries our field manager and is left for the clean up of accumulating Jobs.
+# One a declared CronJob made is kept as anything owned is. Any other goes.
+
+@test "clean-up-namespaced leaves alone a Job a deploy of this environment applied, and its pods" {
+  APPLIED_BY="${OURS}" live Job batch/v1 migrate-1.4.2
+  OWNERS="Job batch/v1 migrate-1.4.2" live Pod v1 migrate-1.4.2-h6j7k
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ ! -e "${SENT}" ]
+  [ "$(<"${WORKING}/left-alone")" = "Job|migrate-1.4.2|applied by a deploy of this environment, left for the clean up of accumulating Jobs
+Pod|migrate-1.4.2-h6j7k|owned by Job migrate-1.4.2" ]
+}
+
+@test "clean-up-namespaced leaves alone a Job a declared CronJob made, and its pods" {
+  declared CronJob batch run-omg
+  live CronJob batch/v1 run-omg
+  OWNERS="CronJob batch/v1 run-omg" APPLIED_BY="kubectl-create" live Job batch/v1 run-omg-reapply-1796500000
+  OWNERS="Job batch/v1 run-omg-reapply-1796500000" live Pod v1 run-omg-reapply-1796500000-x2c3v
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ ! -e "${SENT}" ]
+  [ "$(<"${WORKING}/left-alone")" = "Job|run-omg-reapply-1796500000|owned by CronJob run-omg
+Pod|run-omg-reapply-1796500000-x2c3v|owned by Job run-omg-reapply-1796500000" ]
+}
+
+@test "clean-up-namespaced removes a Job no deploy of this environment applied and no declared CronJob made, and its pods go with it" {
+  policy enabled
+  APPLIED_BY="kubectl-create" live Job batch/v1 hand-made
+  APPLIED_BY="kaptain/env/run-another" live Job batch/v1 from-another-environment
+  OWNERS="Job batch/v1 hand-made" live Pod v1 hand-made-p9o8i
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up removed:
+  Job from-another-environment
+  Job hand-made" ]
+  grep -qxF -- "delete jobs.batch hand-made --timeout=120s" "${K_LOG}"
+  [ "$(<"${WORKING}/goes-with-its-owner")" = "Pod|hand-made-p9o8i|goes when Job hand-made does" ]
+}
+
+@test "clean-up-namespaced goes by the same field manager that apply and apply2 apply under" {
+  local script
+  for script in apply apply2; do
+    grep -qF -- '--field-manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}"' "${SCRIPTS_DIR}/${script}"
+  done
+  grep -qF 'our_manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}"' "${SCRIPTS_DIR}/clean-up-namespaced"
+}
+
+# What runs this deploy
+
+@test "clean-up-namespaced never removes what runs this deploy: the pod it is in and everything up its chain of owners" {
+  policy enabled
+  export HOSTNAME="run-omg-by-hand-t5r4e"
+  APPLIED_BY="kubectl-create" live Job batch/v1 run-omg-by-hand
+  OWNERS="Job batch/v1 run-omg-by-hand" live Pod v1 run-omg-by-hand-t5r4e
+  APPLIED_BY="kubectl-create" live Job batch/v1 hand-made
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up removed:
+  Job hand-made" ]
+  [ "$(<"${WORKING}/left-alone")" = "Job|run-omg-by-hand|runs this deploy
+Pod|run-omg-by-hand-t5r4e|runs this deploy" ]
+}
+
+@test "clean-up-namespaced says on the console when the pod it is running in is not among what is live" {
+  export HOSTNAME="not-in-the-namespace"
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  grep -qF "The pod running this deploy (not-in-the-namespace) is not among what is live, so nothing is held back as running it" "${TEST_RUN_BASE}/work/container.log"
 }
 
 @test "clean-up-namespaced leaves alone the default ServiceAccount, and no other" {

@@ -10,17 +10,40 @@
 # resource be renamed, the old one going once the new one is up.
 #
 # It goes by what clean-up-preparation laid out in work/cleanup: the kinds in
-# eligible-namespaced are the only ones asked for, in one call, and
+# eligible-namespaced, and Job, are the only ones asked for, in one call, and
 # declared-namespaced is what stays. A resource is its kind, API group and name.
+#
+# Declared is said in three places, and all three count the same:
+#
+#   - the manifests
+#   - our policy, in cleanUp.additionalResources: a kind, with a name (which may
+#     be a glob with * and ?) or a label selector
+#   - a file of resources clean up never removes (see lib/clean-up.bash), such
+#     as the default ServiceAccount
 #
 # Left alone as well:
 #
-#   - anything with an owner reference: something else made it and will remove
-#     it
-#   - anything a file of resources clean up never removes names (see
-#     lib/clean-up.bash), such as the default ServiceAccount
-#   - anything our policy lists in cleanUp.additionalResources: a kind, with a
-#     name (which may be a glob with * and ?) or a label selector
+#   - what something declared owns, and what that owns, all the way down: a
+#     Deployment's ReplicaSets and their Pods. Every owner reference is read
+#     and followed up by uid. One alone does not keep a thing. An owner that
+#     does not exist keeps nothing, and neither does one that is there but
+#     not declared: a reference is easily written onto anything, so only where
+#     it leads counts.
+#   - and only for an owner of a kind that can own such a thing. A kind of
+#     Kubernetes' own owns just what its controller makes: a Deployment its
+#     ReplicaSets and not a Pod, a ConfigMap nothing. A custom resource can
+#     own anything, since what an operator makes for one is not ours to know.
+#     The list is owner_counts in lib/clean-up.bash.
+#   - what an owner of a kind a file says is never looked at owns: the file
+#     keeps the owner, and so what it owns
+#   - what something that is itself being removed owns. We do not remove that:
+#     Kubernetes does, once its owner has gone.
+#   - a Job applied by a deploy of this environment, which our field manager on
+#     it shows. Those accumulate and are for a clean up of their own. A Job a
+#     declared CronJob made is kept as anything owned is. Any other Job is a
+#     candidate.
+#   - what runs this deploy: the pod it is running in and everything up its
+#     chain of owners
 #   - a PersistentVolumeClaim, unless the volume behind it has reclaim policy
 #     Retain. With Delete, removing the claim destroys the data. One with no
 #     volume, or whose volume cannot be read, is left alone too, and said to be.
@@ -44,12 +67,15 @@
 # the step fails with what was and was not removed: that needs someone to
 # look. Exit 65.
 #
-# Everything left alone that was not declared is listed on the console, each
-# with why, in one message: what something else owns as well as what a rule
-# kept. It is never sent to chat.
+# Three lists go to the console, each in one message and never to chat:
+# everything left alone that was not declared, with why; everything that goes
+# with its owner; and each owner reference on a candidate that was not gone by,
+# with why not.
 #
 # Its working is kept in work/cleanup/namespaced: live (everything it was
-# told is there), left-alone (that same list) and candidates.
+# told is there), owners (every owner reference), left-alone,
+# goes-with-its-owner and owners-not-gone-by (those three lists) and
+# candidates.
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
@@ -64,9 +90,14 @@ cleanup_dir="${base}/work/cleanup"
 policy_file="${cleanup_dir}/cleanup-policy.yaml"
 eligible="${cleanup_dir}/eligible-namespaced"
 declared_file="${cleanup_dir}/declared-namespaced"
+declared_cluster_file="${cleanup_dir}/declared-cluster-scoped"
+excluded_kinds_file="${cleanup_dir}/excluded-kinds"
 work_dir="${cleanup_dir}/namespaced"
 live_file="${work_dir}/live"
+owners_file="${work_dir}/owners"
 left_alone_file="${work_dir}/left-alone"
+going_file="${work_dir}/goes-with-its-owner"
+not_gone_by_file="${work_dir}/owners-not-gone-by"
 candidates_file="${work_dir}/candidates"
 
 # How long one delete may take, finalizers and all, in seconds
@@ -79,12 +110,21 @@ newline=$'\n'
 # shellcheck disable=SC2016 # A yq expression, not shell
 TOLERATED='.spec.main.environment.cleanUp.additionalResources[] | [.kind, .name // "", ((.labelSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(","))] | join("|")'
 
-# A live object, as
-# <kind>|<apiVersion>|<name>|<kind and name of its first owner, if it has one>|<volume it is bound to, for a claim>|<type, for a Secret>|<label=value,...>|<annotation key,...>
-# shellcheck disable=SC2016 # A yq expression, not shell
-LIVE='.items[] | [.kind, .apiVersion, .metadata.name, ([.metadata.ownerReferences[] | .kind + " " + .name] | .[0] // ""), .spec.volumeName // "", .type // "", ((.metadata.labels // {}) | to_entries | map(.key + "=" + .value) | join(",")), ((.metadata.annotations // {}) | keys | join(","))] | join("|")'
+# The field manager every apply of ours is made under, as apply and apply2 give
+# it. What carries it was applied by a deploy of this environment.
+our_manager="kaptain/${ENVIRONMENT_TYPE:-}/${ENVIRONMENT:-}"
 
-for needed in "${eligible}" "${declared_file}"; do
+# Two kinds of line for what is live. An object, as
+# O|<kind>|<apiVersion>|<name>|<uid>|<volume it is bound to, for a claim>|<type, for a Secret>|<label=value,...>|<annotation key,...>|<our field manager, if it is on it>
+# and one for each owner reference it carries, as
+# R|<uid of what is owned>|<owner's kind>|<owner's apiVersion>|<owner's name>|<owner's uid>
+# shellcheck disable=SC2016 # A yq expression, not shell
+LIVE='.items[] | (
+  (["O", .kind, .apiVersion, .metadata.name, .metadata.uid // "", .spec.volumeName // "", .type // "", ((.metadata.labels // {}) | to_entries | map(.key + "=" + .value) | join(",")), ((.metadata.annotations // {}) | keys | join(",")), ([.metadata.managedFields[] | select(.manager == strenv(OUR_MANAGER)) | .manager] | .[0] // "")] | join("|")),
+  ((.metadata.uid // "") as $owned | .metadata.ownerReferences[] | ["R", $owned, .kind, .apiVersion, .name, .uid // ""] | join("|"))
+)'
+
+for needed in "${eligible}" "${declared_file}" "${declared_cluster_file}" "${excluded_kinds_file}"; do
   if [[ ! -f "${needed}" ]]; then
     notify-error "Clean up has not been prepared, clean-up-preparation has to run first: ${needed}"
     exit "${EXIT_INTERNAL}"
@@ -167,12 +207,19 @@ is_tolerated() {
   return 1
 }
 
-# What is declared, and what kubectl calls each eligible kind
+# What is declared in the manifests, namespaced and cluster-scoped: an owner
+# may be either
 declare -A declared=()
 while IFS='|' read -r kind group name _; do
   declared["${kind}|${group}|${name}"]=1
 done < "${declared_file}"
 
+declare -A declared_cluster=()
+while IFS='|' read -r kind group name _; do
+  declared_cluster["${kind}|${group}|${name}"]=1
+done < "${declared_cluster_file}"
+
+# What kubectl calls each kind asked for: every eligible one, and Job
 declare -A resource_of=()
 resources=""
 while IFS='|' read -r kind group resource _; do
@@ -185,73 +232,294 @@ if [[ -z "${resources}" ]]; then
   exit 0
 fi
 
+# The kinds a file says are never looked at. An owner of one of those kinds is
+# kept by that file, and so is what it owns. Job is found here as well: clean
+# up decides about it itself, by the rule above, so it is asked for too.
+declare -A kind_excluded_by_file=()
+while IFS='|' read -r kind group resource _ _ _ excluded_by; do
+  if [[ "${kind}|${group}" == "Job|batch" ]]; then
+    resource_of["Job|batch"]="${resource}"
+    resources+=",${resource}"
+  elif [[ "${excluded_by}" != "built in" && "${excluded_by}" != "the cluster" ]]; then
+    kind_excluded_by_file["${kind}|${group}"]=1
+  fi
+done < "${excluded_kinds_file}"
+
 # What is live, of those kinds only
-if ! live=$(k2 clean-up-namespaced get "${resources}" -o json 2> "${work_dir}/live.err" | yq -p=json -N "${LIVE}"); then
+if ! live=$(k2 clean-up-namespaced get "${resources}" -o json 2> "${work_dir}/live.err" | OUR_MANAGER="${our_manager}" yq -p=json -N "${LIVE}"); then
   notify-error "Could not read what is in the namespace - inspect ${work_dir}/live.err"
   exit "${EXIT_CLUSTER_UNREADABLE}"
 fi
 rm -f "${work_dir}/live.err"
-printf '%s\n' "${live}" | LC_ALL=C sort > "${live_file}"
 
-# Each candidate as <kind>|<name>|<resource name>, and each thing left alone
-# that was not declared as <kind>|<name>|<why>
-: > "${candidates_file}"
-: > "${left_alone_file}"
-claims_left_alone=()
-while IFS='|' read -r kind api_version name owner volume secret_type labels annotations; do
-  [[ -n "${kind}" ]] || continue
-  group=""
-  if [[ "${api_version}" == */* ]]; then
-    group="${api_version%%/*}"
+# Every object first, each given a number, then every owner reference: sorted,
+# the O lines come before the R lines
+kinds=()
+api_groups=()
+names=()
+volumes=()
+secret_types=()
+label_sets=()
+annotation_sets=()
+applied_by_us=()
+declare -A index_of=()
+declare -A owners_of=()
+: > "${live_file}"
+: > "${owners_file}"
+while IFS='|' read -r line_type first second third fourth fifth sixth seventh eighth ninth; do
+  case "${line_type}" in
+    O)
+      # The API group of an apiVersion: apps for apps/v1, nothing for v1
+      group=""
+      if [[ "${second}" == */* ]]; then
+        group="${second%%/*}"
+      fi
+      # Asked for by resource name, so anything else that came back is not ours to judge
+      [[ -n "${resource_of["${first}|${group}"]:-}" ]] || continue
+      index=${#kinds[@]}
+      kinds+=("${first}")
+      api_groups+=("${group}")
+      names+=("${third}")
+      volumes+=("${fifth}")
+      secret_types+=("${sixth}")
+      label_sets+=("${seventh}")
+      annotation_sets+=("${eighth}")
+      applied_by_us+=("${ninth}")
+      if [[ -n "${fourth}" ]]; then
+        index_of["${fourth}"]="${index}"
+      fi
+      printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${first}" "${second}" "${third}" "${fourth}" "${fifth}" "${sixth}" "${seventh}" "${eighth}" "${ninth}" >> "${live_file}"
+      ;;
+    R)
+      [[ -n "${first}" ]] || continue
+      index="${index_of["${first}"]:-}"
+      [[ -n "${index}" ]] || continue
+      group=""
+      if [[ "${third}" == */* ]]; then
+        group="${third%%/*}"
+      fi
+      owners_of["${index}"]+="${second}|${group}|${fourth}|${fifth}${newline}"
+      printf '%s|%s|%s|%s|%s\n' "${first}" "${second}" "${third}" "${fourth}" "${fifth}" >> "${owners_file}"
+      ;;
+  esac
+done < <(printf '%s\n' "${live}" | LC_ALL=C sort)
+
+# What runs this deploy is never a candidate: the pod this is running in, and
+# everything up its chain of owners. A deployer that nothing declared, a Job
+# started by hand, would otherwise remove itself.
+declare -A runs_this_deploy=()
+own_pod=""
+for index in "${!kinds[@]}"; do
+  if [[ "${kinds[index]}|${api_groups[index]}|${names[index]}" == "Pod||${HOSTNAME:-}" ]]; then
+    own_pod="${index}"
+    break
   fi
+done
+if [[ -z "${own_pod}" ]]; then
+  log "The pod running this deploy (${HOSTNAME:-not known}) is not among what is live, so nothing is held back as running it"
+else
+  to_mark=("${own_pod}")
+  while [[ ${#to_mark[@]} -gt 0 ]]; do
+    index="${to_mark[0]}"
+    to_mark=("${to_mark[@]:1}")
+    [[ -z "${runs_this_deploy["${index}"]:-}" ]] || continue
+    runs_this_deploy["${index}"]=1
+    while IFS='|' read -r _ _ _ owner_uid; do
+      [[ -n "${owner_uid}" && -n "${index_of["${owner_uid}"]:-}" ]] || continue
+      to_mark+=("${index_of["${owner_uid}"]}")
+    done <<< "${owners_of["${index}"]:-}"
+  done
+fi
 
-  # Asked for by resource name, so anything else that came back is not ours to judge
-  resource="${resource_of["${kind}|${group}"]:-}"
-  [[ -n "${resource}" ]] || continue
+# What becomes of each live object, by its number:
+#
+#   declared    in the manifests
+#   kept        left alone, and why: a rule names it, or what owns it is kept
+#   going       not removed by us: what owns it is, and Kubernetes then removes it
+#   data        a claim left alone for the data behind it
+#   candidate   to be removed
+#
+# An owner reference keeps a thing only when the owner is declared or kept, and
+# so on up. One whose owner does not exist, or exists and is neither, is judged
+# as if nothing owned it, and why is noted.
+verdict=()
+why=()
+notes=()
+judge() {
+  local index="$1"
+  [[ -z "${verdict[index]:-}" ]] || return 0
+  verdict[index]="judging"
+
+  local kind="${kinds[index]}"
+  local group="${api_groups[index]}"
+  local name="${names[index]}"
 
   if [[ -n "${declared["${kind}|${group}|${name}"]:-}" ]]; then
-    continue
+    verdict[index]="declared"
+    return 0
   fi
-  if [[ -n "${owner}" ]]; then
-    printf '%s|%s|owned by %s\n' "${kind}" "${name}" "${owner}" >> "${left_alone_file}"
-    continue
+  if [[ -n "${runs_this_deploy["${index}"]:-}" ]]; then
+    verdict[index]="kept"
+    why[index]="runs this deploy"
+    return 0
+  fi
+  local rule
+  if rule=$(excluded_resource "${kind}" "${group}" "${name}" "${secret_types[index]}" "${label_sets[index]}" "${annotation_sets[index]}"); then
+    verdict[index]="kept"
+    why[index]="${rule%|*} (${rule##*|})"
+    return 0
+  fi
+  if is_tolerated "${kind}" "${name}" "${label_sets[index]}"; then
+    verdict[index]="kept"
+    why[index]="listed in cleanUp.additionalResources"
+    return 0
+  fi
+  if [[ "${kind}|${group}" == "Job|batch" && -n "${applied_by_us[index]}" ]]; then
+    verdict[index]="kept"
+    why[index]="applied by a deploy of this environment, left for the clean up of accumulating Jobs"
+    return 0
   fi
 
-  if rule=$(excluded_resource "${kind}" "${group}" "${name}" "${secret_type}" "${labels}" "${annotations}"); then
-    printf '%s|%s|%s (%s)\n' "${kind}" "${name}" "${rule%|*}" "${rule##*|}" >> "${left_alone_file}"
-    continue
+  local kept_by=""
+  local going_with=""
+  local unsettled=false
+  local owner_kind owner_group owner_name owner_uid owner owner_index owner_stays
+  while IFS='|' read -r owner_kind owner_group owner_name owner_uid; do
+    [[ -n "${owner_kind}" ]] || continue
+    owner="${owner_kind} ${owner_name}"
+    owner_index=""
+    if [[ -n "${owner_uid}" ]]; then
+      owner_index="${index_of["${owner_uid}"]:-}"
+    fi
+    # Whether the owner stays, and is one that keeps what it owns
+    owner_stays=false
+    if [[ -n "${owner_index}" ]]; then
+      judge "${owner_index}"
+      case "${verdict[owner_index]}" in
+        declared | kept)
+          owner_stays=true
+          ;;
+        candidate | going)
+          going_with="${owner}"
+          ;;
+        judging)
+          unsettled=true
+          notes[index]+="owner ${owner} is owned by this in turn${newline}"
+          ;;
+        *)
+          unsettled=true
+          notes[index]+="owner ${owner} is not declared${newline}"
+          ;;
+      esac
+    elif [[ -n "${resource_of["${owner_kind}|${owner_group}"]:-}" ]]; then
+      # Of a kind that was asked for, and nothing live has that uid
+      notes[index]+="owner ${owner} does not exist${newline}"
+    elif [[ -n "${declared["${owner_kind}|${owner_group}|${owner_name}"]:-}" || -n "${declared_cluster["${owner_kind}|${owner_group}|${owner_name}"]:-}" ]]; then
+      owner_stays=true
+    elif [[ -n "${kind_excluded_by_file["${owner_kind}|${owner_group}"]:-}" ]]; then
+      owner_stays=true
+    else
+      unsettled=true
+      notes[index]+="owner ${owner} is not declared${newline}"
+    fi
+
+    # An owner that stays keeps this only when it is of a kind that can own
+    # one of these at all (see owner_counts in lib/clean-up.bash)
+    if [[ "${owner_stays}" == "true" ]]; then
+      if owner_counts "${owner_kind}" "${owner_group}" "${kind}" "${group}"; then
+        kept_by="${owner}"
+      else
+        unsettled=true
+        notes[index]+="owner ${owner} cannot own a ${kind}${newline}"
+      fi
+    fi
+  done <<< "${owners_of["${index}"]:-}"
+
+  if [[ -n "${kept_by}" ]]; then
+    verdict[index]="kept"
+    why[index]="owned by ${kept_by}"
+    return 0
   fi
-  if is_tolerated "${kind}" "${name}" "${labels}"; then
-    printf '%s|%s|listed in cleanUp.additionalResources\n' "${kind}" "${name}" >> "${left_alone_file}"
-    continue
+  # Kubernetes removes a thing once every owner it has is gone, so one owner
+  # that stays means it would not go
+  if [[ -n "${going_with}" && "${unsettled}" == "false" ]]; then
+    verdict[index]="going"
+    why[index]="goes when ${going_with} does"
+    return 0
   fi
 
   if [[ "${kind}|${group}" == "PersistentVolumeClaim|" ]]; then
-    reclaim=""
+    local volume="${volumes[index]}"
+    local reclaim=""
     if [[ -n "${volume}" ]]; then
       reclaim=$(k2 clean-up-namespaced get persistentvolume "${volume}" -o json 2> /dev/null | yq -p=json '.spec.persistentVolumeReclaimPolicy // ""') || reclaim=""
     fi
     if [[ "${reclaim}" != "Retain" ]]; then
-      printf '%s|%s|removing it could destroy its data: volume %s, reclaim policy %s\n' "${kind}" "${name}" "${volume:-none}" "${reclaim:-not known}" >> "${left_alone_file}"
-      claims_left_alone+=("${kind} ${name}")
-      continue
+      verdict[index]="data"
+      why[index]="removing it could destroy its data: volume ${volume:-none}, reclaim policy ${reclaim:-not known}"
+      return 0
     fi
   fi
 
-  printf '%s|%s|%s\n' "${kind}" "${name}" "${resource}" >> "${candidates_file}"
-done < "${live_file}"
+  verdict[index]="candidate"
+}
+
+# Each candidate as <kind>|<name>|<resource name>. Each thing left alone that
+# was not declared, each thing that goes with its owner, and each owner
+# reference a candidate carries that was not gone by, as <kind>|<name>|<why>.
+: > "${candidates_file}"
+: > "${left_alone_file}"
+: > "${going_file}"
+: > "${not_gone_by_file}"
+claims_left_alone=()
+for index in "${!kinds[@]}"; do
+  judge "${index}"
+  kind="${kinds[index]}"
+  name="${names[index]}"
+  case "${verdict[index]}" in
+    kept)
+      printf '%s|%s|%s\n' "${kind}" "${name}" "${why[index]}" >> "${left_alone_file}"
+      ;;
+    data)
+      printf '%s|%s|%s\n' "${kind}" "${name}" "${why[index]}" >> "${left_alone_file}"
+      claims_left_alone+=("${kind} ${name}")
+      ;;
+    going)
+      printf '%s|%s|%s\n' "${kind}" "${name}" "${why[index]}" >> "${going_file}"
+      ;;
+    candidate)
+      printf '%s|%s|%s\n' "${kind}" "${name}" "${resource_of["${kind}|${api_groups[index]}"]}" >> "${candidates_file}"
+      while IFS= read -r note; do
+        [[ -n "${note}" ]] || continue
+        printf '%s|%s|%s\n' "${kind}" "${name}" "${note}" >> "${not_gone_by_file}"
+      done <<< "${notes[index]:-}"
+      ;;
+  esac
+done
 
 LC_ALL=C sort -o "${candidates_file}" "${candidates_file}"
 LC_ALL=C sort -o "${left_alone_file}" "${left_alone_file}"
+LC_ALL=C sort -o "${going_file}" "${going_file}"
+LC_ALL=C sort -o "${not_gone_by_file}" "${not_gone_by_file}"
 
-# On the console only: everything left alone that was not declared, and why
-if [[ -s "${left_alone_file}" ]]; then
-  message="Clean up left alone in the namespace: $(wc -l < "${left_alone_file}" | tr -d ' ')"
-  while IFS='|' read -r kind name why; do
-    message+="${newline}  ${kind} ${name}: ${why}"
-  done < "${left_alone_file}"
+# On the console only, a message for each: everything left alone that was not
+# declared, everything that goes with its owner, and every owner reference
+# that was not gone by
+console_list() {
+  local file="$1"
+  local heading="$2"
+  [[ -s "${file}" ]] || return 0
+  local message
+  local kind name said
+  message="${heading}: $(wc -l < "${file}" | tr -d ' ')"
+  while IFS='|' read -r kind name said; do
+    message+="${newline}  ${kind} ${name}: ${said}"
+  done < "${file}"
   log "${message}"
-fi
+}
+console_list "${left_alone_file}" "Clean up left alone in the namespace"
+console_list "${going_file}" "Clean up leaves to Kubernetes what goes with its owner"
+console_list "${not_gone_by_file}" "Clean up did not go by these owner references"
 
 # The claims left alone, as the last part of whichever message goes out
 left_alone_lines=""

@@ -62,10 +62,17 @@
 #     Deployment old-api
 #     Service old-api
 #
-# Nothing to remove and nothing left alone is nothing said. Every delete is
-# tried, each given CLEAN_UP_DELETE_TIMEOUT seconds to finish, and if any fails
-# the step fails with what was and was not removed: that needs someone to
-# look. Exit 65.
+# Nothing to remove and nothing left alone is nothing said. Everything goes in
+# one delete. kubectl sends them all and then waits for them all to be gone, so
+# they go at the same time and CLEAN_UP_DELETE_TIMEOUT seconds is how long the
+# whole of it may take. Something that had already gone is not a failure:
+# Kubernetes may have removed it first, and gone is what was wanted. It is said
+# to have been removed all the same.
+#
+# When the delete fails, the cluster is asked which of them are still there.
+# Those are what could not be removed and the rest were, and the step fails
+# saying both: that needs someone to look. Exit 65. If that cannot be read
+# either, what went is not known, which is said in place of a guess.
 #
 # Three lists go to the console, each in one message and never to chat:
 # everything left alone that was not declared, with why; everything that goes
@@ -123,6 +130,12 @@ LIVE='.items[] | (
   (["O", .kind, .apiVersion, .metadata.name, .metadata.uid // "", .spec.volumeName // "", .type // "", ((.metadata.labels // {}) | to_entries | map(.key + "=" + .value) | join(",")), ((.metadata.annotations // {}) | keys | join(",")), ([.metadata.managedFields[] | select(.manager == strenv(OUR_MANAGER)) | .manager] | .[0] // "")] | join("|")),
   ((.metadata.uid // "") as $owned | .metadata.ownerReferences[] | ["R", $owned, .kind, .apiVersion, .name, .uid // ""] | join("|"))
 )'
+
+# What a get of the things a delete was asked to remove says is still there,
+# each as <kind>|<apiVersion>|<name>. kubectl answers with a list for several
+# and with the thing itself for one.
+# shellcheck disable=SC2016 # A yq expression, not shell
+STILL_THERE='(.items // [.]) | .[] | [.kind // "", .apiVersion // "", .metadata.name // ""] | join("|")'
 
 for needed in "${eligible}" "${declared_file}" "${declared_cluster_file}" "${excluded_kinds_file}"; do
   if [[ ! -f "${needed}" ]]; then
@@ -547,15 +560,60 @@ if [[ "${policy}" == "dryrun" ]]; then
   exit 0
 fi
 
+# Everything goes in one delete, each thing named as <resource name>/<name>.
+# kubectl sends every delete first and then waits for them all to be gone,
+# under the one timeout.
+targets=()
+while IFS='|' read -r kind name resource; do
+  targets+=("${resource}/${name}")
+done < "${candidates_file}"
+
 removed=()
 failed=()
-while IFS='|' read -r kind name resource; do
-  if k2 clean-up-namespaced delete "${resource}" "${name}" --timeout="${delete_timeout}s" >> "${work_dir}/delete.log" 2>&1 < /dev/null; then
+not_known=()
+if k2 clean-up-namespaced delete "${targets[@]}" --ignore-not-found --timeout="${delete_timeout}s" >> "${work_dir}/delete.log" 2>&1 < /dev/null; then
+  while IFS='|' read -r kind name _; do
     removed+=("${kind} ${name}")
+  done < "${candidates_file}"
+else
+  # Something did not go. Which is asked of the cluster, and not read off what
+  # the delete said: whatever is still there did not go, and the rest did.
+  declare -A still_there=()
+  if remaining=$(k2 clean-up-namespaced get "${targets[@]}" --ignore-not-found -o json 2>> "${work_dir}/delete.log" < /dev/null | yq -p=json -N "${STILL_THERE}" 2>> "${work_dir}/delete.log"); then
+    while IFS='|' read -r kind api_version name; do
+      [[ -n "${kind}" ]] || continue
+      group=""
+      if [[ "${api_version}" == */* ]]; then
+        group="${api_version%%/*}"
+      fi
+      still_there["${resource_of["${kind}|${group}"]:-}/${name}"]=1
+    done <<< "${remaining}"
+    while IFS='|' read -r kind name resource; do
+      if [[ -n "${still_there["${resource}/${name}"]:-}" ]]; then
+        failed+=("${kind} ${name}")
+      else
+        removed+=("${kind} ${name}")
+      fi
+    done < "${candidates_file}"
+    if [[ ${#failed[@]} -eq 0 ]]; then
+      log "The delete said it failed, and everything it was asked to remove has gone - inspect ${work_dir}/delete.log"
+    fi
   else
-    failed+=("${kind} ${name}")
+    while IFS='|' read -r kind name _; do
+      not_known+=("${kind} ${name}")
+    done < "${candidates_file}"
   fi
-done < "${candidates_file}"
+fi
+
+if [[ ${#not_known[@]} -gt 0 ]]; then
+  message="Clean up's delete failed, and what is still there could not be read, so what went is not known:"
+  for entry in "${not_known[@]}"; do
+    message+=$'\n'"  ${entry}"
+  done
+  message+=$'\n'"Inspect ${work_dir}/delete.log"
+  notify-error "${message}"
+  exit "${EXIT_CLEAN_UP_FAILED}"
+fi
 
 message=""
 if [[ ${#removed[@]} -gt 0 ]]; then

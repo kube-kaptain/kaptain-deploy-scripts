@@ -170,9 +170,7 @@ with_more_exclusions() {
   Deployment old-api
   Service old-api
   Widget stray" ]
-  [ "$(grep -- "^delete " "${K_LOG}")" = "delete deployments.apps old-api --timeout=120s
-delete services old-api --timeout=120s
-delete widgets.example.org stray --timeout=120s" ]
+  [ "$(grep -- "^delete " "${K_LOG}")" = "delete deployments.apps/old-api services/old-api widgets.example.org/stray --ignore-not-found --timeout=120s" ]
 }
 
 @test "clean-up-namespaced goes by the dry run policy when ours sets none" {
@@ -216,7 +214,7 @@ delete widgets.example.org stray --timeout=120s" ]
   live Service v1 old-api
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  grep -qxF -- "delete services old-api --timeout=7s" "${K_LOG}"
+  grep -qxF -- "delete services/old-api --ignore-not-found --timeout=7s" "${K_LOG}"
 }
 
 @test "clean-up-namespaced keeps its working: what was live, every owner reference, what was kept, what goes with its owner and the candidates" {
@@ -543,7 +541,7 @@ Pod|run-omg-reapply-1796500000-x2c3v|owned by Job run-omg-reapply-1796500000" ]
   [ "$(<"${SENT}")" = "INFO: Clean up removed:
   Job from-another-environment
   Job hand-made" ]
-  grep -qxF -- "delete jobs.batch hand-made --timeout=120s" "${K_LOG}"
+  grep -qxF -- "delete jobs.batch/from-another-environment jobs.batch/hand-made --ignore-not-found --timeout=120s" "${K_LOG}"
   [ "$(<"${WORKING}/goes-with-its-owner")" = "Pod|hand-made-p9o8i|goes when Job hand-made does" ]
 }
 
@@ -662,7 +660,7 @@ Service|legacy-api|kept for the old system (ours.txt)" ]
   [ "$status" -eq 0 ]
   [ "$(<"${SENT}")" = "INFO: Clean up removed:
   PersistentVolumeClaim data-old-db-0" ]
-  grep -qxF -- "delete persistentvolumeclaims data-old-db-0 --timeout=120s" "${K_LOG}"
+  grep -qxF -- "delete persistentvolumeclaims/data-old-db-0 --ignore-not-found --timeout=120s" "${K_LOG}"
 }
 
 @test "clean-up-namespaced leaves alone a claim whose volume would be deleted with it, and says so beside what it removes" {
@@ -717,7 +715,19 @@ PersistentVolumeClaim|data-old-db-1|removing it could destroy its data: volume n
 
 # Failing
 
-@test "clean-up-namespaced tries every delete, then fails saying what went and what did not" {
+@test "clean-up-namespaced removes everything in one delete" {
+  policy enabled
+  live Service v1 one
+  live Service v1 two
+  live Service v1 three
+  live Deployment apps/v1 old-api
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(grep -- "^delete " "${K_LOG}")" = "delete deployments.apps/old-api services/one services/three services/two --ignore-not-found --timeout=120s" ]
+  [ "$(grep -c -- "^get " "${K_LOG}")" -eq 1 ]
+}
+
+@test "clean-up-namespaced asks what is still there when the delete fails, then fails saying what went and what did not" {
   policy enabled
   live Service v1 goes
   live Service v1 stuck
@@ -733,6 +743,64 @@ ERROR: Clean up could not remove:
   Service stuck
 Inspect ${WORKING}/delete.log" ]
   grep -qF "timed out waiting for the condition on services/stuck" "${WORKING}/delete.log"
+  grep -qxF -- "get deployments.apps/goes-too services/goes services/stuck --ignore-not-found -o json" "${K_LOG}"
+}
+
+@test "clean-up-namespaced tells something that did not go from something of another kind with the same name that did" {
+  policy enabled
+  live Service v1 old-api
+  live Deployment apps/v1 old-api
+  live Service v1 stray
+  mkdir -p "${CLUSTER}/delete-fails/services"
+  touch "${CLUSTER}/delete-fails/services/old-api"
+  run clean-up-namespaced
+  [ "$status" -eq 65 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up removed:
+  Deployment old-api
+  Service stray
+ERROR: Clean up could not remove:
+  Service old-api
+Inspect ${WORKING}/delete.log" ]
+}
+
+@test "clean-up-namespaced does not fail when the delete says it failed and everything has gone" {
+  policy enabled
+  live Service v1 goes
+  live Deployment apps/v1 goes-too
+  touch "${CLUSTER}/delete-errors"
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up removed:
+  Deployment goes-too
+  Service goes" ]
+  grep -qF "The delete said it failed, and everything it was asked to remove has gone - inspect ${WORKING}/delete.log" "${TEST_RUN_BASE}/work/container.log"
+}
+
+@test "clean-up-namespaced says what went is not known when the delete fails and what is still there cannot be read" {
+  policy enabled
+  live Service v1 goes
+  live Service v1 stuck
+  mkdir -p "${CLUSTER}/delete-fails"
+  touch "${CLUSTER}/delete-fails/stuck" "${CLUSTER}/still-there-fails"
+  run clean-up-namespaced
+  [ "$status" -eq 65 ]
+  [ "$(<"${SENT}")" = "ERROR: Clean up's delete failed, and what is still there could not be read, so what went is not known:
+  Service goes
+  Service stuck
+Inspect ${WORKING}/delete.log" ]
+}
+
+@test "clean-up-namespaced does not fail when something it went to remove had already gone" {
+  policy enabled
+  live Service v1 goes
+  live Service v1 gone-already
+  mkdir -p "${CLUSTER}/delete-gone"
+  touch "${CLUSTER}/delete-gone/gone-already"
+  run clean-up-namespaced
+  [ "$status" -eq 0 ]
+  [ "$(<"${SENT}")" = "INFO: Clean up removed:
+  Service goes
+  Service gone-already" ]
 }
 
 @test "clean-up-namespaced fails when clean up has not been prepared" {

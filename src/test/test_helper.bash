@@ -261,13 +261,89 @@ if [[ "$1" == "get" && "$2" == "persistentvolume" ]]; then
   exit 1
 fi
 
-# delete <resource> <name>: works, unless a test said that name will not go
+# delete <resource>/<name> ...: each one goes, unless a test said otherwise:
+#
+#   delete-fails/<name>              will not go, whatever kind it is
+#   delete-fails/<resource>/<name>   will not go, that one kind of it only
+#   delete-gone/<name>               has gone already: a failure as kubectl has
+#                                    it, and nothing said and no failure when
+#                                    asked with --ignore-not-found
+#   delete-errors                    the delete fails though everything goes
+#
+# What will not go stays in mock-k-cluster/namespace, and the rest is taken out
+# of it, so the get below finds what is still there.
 if [[ "$1" == "delete" ]]; then
-  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/delete-fails/$3" ]]; then
-    echo "error: timed out waiting for the condition on $2/$3" >&2
+  cluster="${RUN_BASE_PATH}/work/mock-k-cluster"
+  delete_status=0
+  for target in "${@:2}"; do
+    [[ "${target}" == */* ]] || continue
+    resource="${target%%/*}"
+    name="${target#*/}"
+    if [[ -f "${cluster}/delete-fails/${name}" || -f "${cluster}/delete-fails/${resource}/${name}" ]]; then
+      echo "error: timed out waiting for the condition on ${resource}/${name}" >&2
+      delete_status=1
+      continue
+    fi
+    if [[ -f "${cluster}/delete-gone/${name}" && " $* " != *" --ignore-not-found "* ]]; then
+      echo "Error from server (NotFound): ${resource} \"${name}\" not found" >&2
+      delete_status=1
+    elif [[ ! -f "${cluster}/delete-gone/${name}" ]]; then
+      echo "${resource} \"${name}\" deleted"
+    fi
+    # Gone from the namespace: the file is <Kind>-<apiVersion>-<name>, and the
+    # resource name begins with the kind in lower case and an s
+    for live_file in "${cluster}/namespace"/*; do
+      [[ -f "${live_file}" ]] || continue
+      file_name="${live_file##*/}"
+      file_kind="${file_name%%-*}"
+      file_rest="${file_name#*-}"
+      if [[ "${file_rest#*-}" == "${name}" && "${resource%%.*}" == "${file_kind,,}s" ]]; then
+        rm "${live_file}"
+      fi
+    done
+  done
+  if [[ -f "${cluster}/delete-errors" ]]; then
+    echo "error: something went wrong after everything was removed" >&2
+    delete_status=1
+  fi
+  exit "${delete_status}"
+fi
+
+# get <resource>/<name> ... --ignore-not-found -o json: which of them are still
+# in mock-k-cluster/namespace. As kubectl answers: nothing at all for none, the
+# thing itself for one and a list for more. still-there-fails makes it fail.
+if [[ "$1" == "get" && "$2" == */* && " $* " == *" --ignore-not-found "* ]]; then
+  cluster="${RUN_BASE_PATH}/work/mock-k-cluster"
+  if [[ -f "${cluster}/still-there-fails" ]]; then
+    echo "Error from server (Forbidden): cannot get resource in the namespace" >&2
     exit 1
   fi
-  echo "$2 \"$3\" deleted"
+  found=()
+  for target in "${@:2}"; do
+    [[ "${target}" == */* ]] || continue
+    resource="${target%%/*}"
+    name="${target#*/}"
+    for live_file in "${cluster}/namespace"/*; do
+      [[ -f "${live_file}" ]] || continue
+      file_name="${live_file##*/}"
+      file_kind="${file_name%%-*}"
+      file_rest="${file_name#*-}"
+      if [[ "${file_rest#*-}" == "${name}" && "${resource%%.*}" == "${file_kind,,}s" ]]; then
+        found+=("$(<"${live_file}")")
+      fi
+    done
+  done
+  if [[ ${#found[@]} -eq 1 ]]; then
+    printf '%s\n' "${found[0]}"
+  elif [[ ${#found[@]} -gt 1 ]]; then
+    printf '{"apiVersion":"v1","kind":"List","items":['
+    separator=""
+    for object in "${found[@]}"; do
+      printf '%s%s' "${separator}" "${object}"
+      separator=","
+    done
+    printf ']}\n'
+  fi
   exit 0
 fi
 

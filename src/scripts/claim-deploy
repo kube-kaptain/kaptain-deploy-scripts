@@ -52,13 +52,13 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 # shellcheck source=src/scripts/lib/timestamp.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/timestamp.bash"
 # shellcheck source=src/scripts/lib/poll.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/poll.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/poll.bash"
 # shellcheck source=src/scripts/lib/deploy-state.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/deploy-state.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/deploy-state.bash"
 
 if [[ $# -ne 1 ]]; then
   echo "Usage: claim-deploy <phase>" >&2

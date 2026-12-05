@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 if [[ $# -eq 0 ]]; then
   echo "Usage: log <message>" >&2
@@ -15,7 +15,7 @@ if [[ $# -eq 0 ]]; then
   exit "${EXIT_INTERNAL}"
 fi
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="${RUN_BASE_PATH:-/kd}/bin"
 
 # Identify calling script name for echo provider
 # Duplicated in src/scripts/lib/log.bash - keep in sync

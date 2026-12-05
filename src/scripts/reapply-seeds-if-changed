@@ -41,16 +41,16 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 # shellcheck source=src/scripts/lib/timestamp.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/timestamp.bash"
 
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy seeds child environments, this is ${ENVIRONMENT_TYPE:-unset}"
   exit "${EXIT_INTERNAL}"
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/reapply.bash
 source "${SCRIPT_DIR}/lib/reapply.bash"
 

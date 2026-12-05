@@ -41,7 +41,7 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 base="${RUN_BASE_PATH:-/kd}"
 manifests_dir="${base}/work/manifests"
@@ -57,7 +57,7 @@ new_jobs="${baseline_dir}/new-jobs"
 # How a workload is told from any other manifest, which pods count and how
 # their restarts are counted: shared with monitor-environment, which has to
 # find the same ones after the deploy
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/workloads.bash
 source "${SCRIPT_DIR}/lib/workloads.bash"
 

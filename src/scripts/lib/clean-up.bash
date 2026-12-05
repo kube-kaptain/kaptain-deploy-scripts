@@ -8,9 +8,7 @@
 # this dir. It ships beside the scripts. CLEAN_UP_EXCLUDED_KINDS_DIR puts it
 # somewhere else.
 clean_up_excluded_kinds_dir() {
-  local lib_dir
-  lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  printf '%s' "${CLEAN_UP_EXCLUDED_KINDS_DIR:-${lib_dir}/../data/clean-up-excluded-kinds}"
+  printf '%s' "${CLEAN_UP_EXCLUDED_KINDS_DIR:-${RUN_BASE_PATH:-/kd}/bin/data/clean-up-excluded-kinds}"
 }
 
 # Whether a kind is one clean up decides about itself, so that no file may:
@@ -31,9 +29,7 @@ decided_by_clean_up() {
 # in this dir. It ships beside the scripts. CLEAN_UP_EXCLUDED_RESOURCES_DIR
 # puts it somewhere else.
 clean_up_excluded_resources_dir() {
-  local lib_dir
-  lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  printf '%s' "${CLEAN_UP_EXCLUDED_RESOURCES_DIR:-${lib_dir}/../data/clean-up-excluded-resources}"
+  printf '%s' "${CLEAN_UP_EXCLUDED_RESOURCES_DIR:-${RUN_BASE_PATH:-/kd}/bin/data/clean-up-excluded-resources}"
 }
 
 # Read those files into CLEAN_UP_EXCLUDED_RESOURCES, one entry to a line as

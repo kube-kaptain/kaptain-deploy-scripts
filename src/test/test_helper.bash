@@ -25,6 +25,10 @@ setup_test_dirs() {
   mkdir -p "${TEST_RUN_BASE}/manifests"
   mkdir -p "${TEST_RUN_BASE}/work"
 
+  # The scripts, where every one of them looks for its libraries, its plugins
+  # and its data: bin under the base path, as /kd/bin is in an image
+  ln -s "${SCRIPTS_DIR}" "${TEST_RUN_BASE}/bin"
+
   # Create required directory structure under MOUNT_BASE_PATH
   mkdir -p "${TEST_MOUNT_BASE}/secret"
   mkdir -p "${TEST_MOUNT_BASE}/configmap"

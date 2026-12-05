@@ -24,7 +24,7 @@ set -euo pipefail
 # Nothing here can reach a chat provider's credentials, and nothing should try
 export NOTIFY_ECHO_ONLY=true
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 LIB_DIR="${SCRIPT_DIR}/lib"
 
 # shellcheck source=src/scripts/lib/token-format.bash

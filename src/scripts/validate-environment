@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 # The environment build passes --notify-echo-only when it runs this against the
 # freshly built image, where no chat provider has any credentials mounted.
@@ -125,7 +125,7 @@ else
 fi
 
 # Run plugin validators
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="${RUN_BASE_PATH:-/kd}/bin"
 shopt -s nullglob
 for validator in "${script_dir}"/validate-environment-*; do
   if [[ ! -f "${validator}" ]]; then

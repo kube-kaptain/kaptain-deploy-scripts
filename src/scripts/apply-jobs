@@ -51,9 +51,9 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 # shellcheck source=src/scripts/lib/timestamp.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/timestamp.bash"
 
 if [[ $# -ne 1 ]] || [[ "$1" != "prerequisite" && "$1" != "postdeploy" ]]; then
   echo "Usage: apply-jobs <prerequisite|postdeploy>" >&2
@@ -69,7 +69,7 @@ audit_dir="${base}/work/audit"
 apply_log="${audit_dir}/apply-${stage}.log"
 purpose="${stage}-jobs"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/poll.bash
 source "${SCRIPT_DIR}/lib/poll.bash"
 

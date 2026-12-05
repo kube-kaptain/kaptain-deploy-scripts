@@ -141,11 +141,12 @@ else
 fi
 
 checked=$((checked + 1))
+# Any 1.4 patch: they are compatible with each other, and more will follow
 age_version=$(age --version 2>/dev/null || echo "unknown")
-if [[ "${age_version}" == "v1.3.1" ]]; then
+if [[ "${age_version}" =~ ^v1\.4\.[0-9]+$ ]]; then
   echo "  OK: age ${age_version}"
 else
-  echo "  FAIL: age ${age_version} (v1.3.1 required)" >&2
+  echo "  FAIL: age ${age_version} (v1.4.x required)" >&2
   failures=$((failures + 1))
 fi
 

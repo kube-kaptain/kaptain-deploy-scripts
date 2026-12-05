@@ -3,7 +3,7 @@
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
 # Decrypt using age identity key file.
-# Requires age >= 1.3.1 in the base image.
+# Requires age 1.4.x in the base image.
 set -euo pipefail
 
 input_file="$1"

@@ -3,7 +3,8 @@
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
 # Validate container runtime structure before deploy.
-# Checks mounted paths, and runs plugin validators, if any.
+# Checks mounted paths and what a manifest must not change, and runs plugin
+# validators, if any.
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
@@ -17,6 +18,19 @@ mount_base="${MOUNT_BASE_PATH:-}"
 # Echo-only at runtime can be achieved by simply not including a notify plugin
 if [[ -n "${NOTIFY_ECHO_ONLY:-}" ]]; then
   notify-error "NOTIFY_ECHO_ONLY is set at runtime - chat notification would be silently disabled"
+  failures=$((failures + 1))
+fi
+
+# The image sets both and validate-environment has checked that it did. A
+# manifest's env section can still change them, and the scripts count on these
+# two values for their times, sort order and character handling.
+if [[ "${TZ:-}" != "UTC" ]]; then
+  notify-error "TZ must be 'UTC', got '${TZ:-}' - remove it from the env section of the manifest that runs this pod"
+  failures=$((failures + 1))
+fi
+
+if [[ "${LC_ALL:-}" != "C.UTF-8" ]]; then
+  notify-error "LC_ALL must be 'C.UTF-8', got '${LC_ALL:-}' - remove it from the env section of the manifest that runs this pod"
   failures=$((failures + 1))
 fi
 

@@ -85,6 +85,20 @@ if [[ -z "${TOKEN_NAME_STYLE:-}" ]]; then
   failures=$((failures + 1))
 fi
 
+# The base image sets both, so that times, sort order and character handling
+# do not depend on the distro. That they are set is the image's doing and is
+# checked here. What they are set to is checked by validate-container, where a
+# manifest could have changed them.
+if [[ -z "${TZ+set}" ]]; then
+  notify-error "TZ must be 'UTC' and is not set - use a base image that sets it"
+  failures=$((failures + 1))
+fi
+
+if [[ -z "${LC_ALL+set}" ]]; then
+  notify-error "LC_ALL must be 'C.UTF-8' and is not set - use a base image that sets it"
+  failures=$((failures + 1))
+fi
+
 # Not required: deploy takes it as true when it is not set. When it is set it
 # decides whether a deploy happens at all, so only the two values will do.
 if [[ -n "${DEPLOY_VERSION_FINISHED_REDEPLOY:-}" && "${DEPLOY_VERSION_FINISHED_REDEPLOY}" != "true" && "${DEPLOY_VERSION_FINISHED_REDEPLOY}" != "false" ]]; then

@@ -309,3 +309,31 @@ spec:
     [[ "$output" == *"DEPLOY_VERSION_FINISHED_REDEPLOY must be true or false when it is set, got '${value}'"* ]]
   done
 }
+
+# =============================================================================
+# TZ and LC_ALL - the base image sets them. That they are set is checked here.
+# What they are set to is checked by validate-container, where a manifest could
+# have changed them.
+# =============================================================================
+
+@test "validate-environment fails when TZ is not set" {
+  unset TZ
+  run validate-environment
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"TZ must be 'UTC' and is not set - use a base image that sets it"* ]]
+}
+
+@test "validate-environment fails when LC_ALL is not set" {
+  unset LC_ALL
+  run validate-environment
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"LC_ALL must be 'C.UTF-8' and is not set - use a base image that sets it"* ]]
+}
+
+@test "validate-environment leaves what TZ and LC_ALL are set to for validate-container" {
+  export TZ="Pacific/Auckland"
+  export LC_ALL="C"
+  run validate-environment
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"validation passed"* ]]
+}

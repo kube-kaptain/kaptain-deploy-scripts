@@ -3,7 +3,8 @@
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
 # Tests for the validate-container script.
-# validate-container checks mount paths only (env vars are in validate-environment).
+# validate-container checks mount paths, and the few env vars a manifest must
+# not change (the rest are in validate-environment).
 
 load test_helper
 
@@ -84,6 +85,35 @@ MOCK
   run validate-container
   [ "$status" -eq 44 ]
   [[ "$output" == *"errors"* ]]
+}
+
+# =============================================================================
+# TZ and LC_ALL - the image sets them and validate-environment checks that it
+# has. A manifest's env section can still change them, which is refused here.
+# =============================================================================
+
+@test "validate-container fails when TZ is not UTC" {
+  echo "test-passphrase" > "${TEST_MOUNT_BASE}/secret/environmentPassphrase"
+  export TZ="Pacific/Auckland"
+  run validate-container
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"TZ must be 'UTC', got 'Pacific/Auckland' - remove it from the env section of the manifest that runs this pod"* ]]
+}
+
+@test "validate-container fails when TZ is set to nothing" {
+  echo "test-passphrase" > "${TEST_MOUNT_BASE}/secret/environmentPassphrase"
+  export TZ=""
+  run validate-container
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"TZ must be 'UTC', got '' - remove it from the env section of the manifest that runs this pod"* ]]
+}
+
+@test "validate-container fails when LC_ALL is not C.UTF-8" {
+  echo "test-passphrase" > "${TEST_MOUNT_BASE}/secret/environmentPassphrase"
+  export LC_ALL="C"
+  run validate-container
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"LC_ALL must be 'C.UTF-8', got 'C' - remove it from the env section of the manifest that runs this pod"* ]]
 }
 
 # =============================================================================

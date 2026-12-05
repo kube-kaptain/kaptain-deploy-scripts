@@ -9,6 +9,8 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/refused-variables.bash
+source "${RUN_BASE_PATH:-/kd}/bin/lib/refused-variables.bash"
 
 log "Validating container up front..."
 
@@ -33,6 +35,11 @@ if [[ "${LC_ALL:-}" != "C.UTF-8" ]]; then
   notify-error "LC_ALL must be 'C.UTF-8', got '${LC_ALL:-}' - remove it from the env section of the manifest that runs this pod"
   failures=$((failures + 1))
 fi
+
+# Here for a manifest that sets one of them. validate-environment applies the
+# same rule when the build runs it, for an image that does.
+refuse_shell_changing_variables
+failures=$((failures + REFUSED_VARIABLES))
 
 # Required mount paths
 if [[ ! -d "${mount_base}/secret" ]]; then

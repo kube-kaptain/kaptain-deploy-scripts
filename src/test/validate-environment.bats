@@ -337,3 +337,54 @@ spec:
   [ "$status" -eq 0 ]
   [[ "$output" == *"validation passed"* ]]
 }
+
+# =============================================================================
+# Variables that change how bash runs every script - refused when they are in
+# the environment at all, by the rule in lib/refused-variables.bash.
+#
+# Only when the build runs this against the image it has made, which it says
+# with --notify-echo-only: there, only the image can have set one. In a deploy
+# a manifest can have too, and validate-container applies the rule instead.
+#
+# Each is given to the script alone with env, never exported here: exported,
+# it would change how bats itself runs.
+# =============================================================================
+
+@test "validate-environment refuses BASH_ENV when the build runs it" {
+  : > "${TEST_RUN_BASE}/bash-env"
+  run env BASH_ENV="${TEST_RUN_BASE}/bash-env" validate-environment --notify-echo-only
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"BASH_ENV is set to '${TEST_RUN_BASE}/bash-env' - bash would run that file at the start of every script"* ]]
+  [[ "$output" == *"failed with 1 error"* ]]
+}
+
+@test "validate-environment refuses POSIXLY_CORRECT when the build runs it, set to nothing as much as to something" {
+  local value
+  for value in "" 1; do
+    run env POSIXLY_CORRECT="${value}" validate-environment --notify-echo-only
+    [ "$status" -eq 44 ]
+    [[ "$output" == *"POSIXLY_CORRECT is set - bash and the GNU tools behave differently with it, and the scripts are not written for that"* ]]
+    [[ "$output" == *"failed with 1 error"* ]]
+  done
+}
+
+@test "validate-environment refuses SHELLOPTS in the environment when the build runs it" {
+  run env SHELLOPTS=hashall validate-environment --notify-echo-only
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"SHELLOPTS is in the environment - every script would start with the shell options it names, and xtrace among them would write secrets to the log"* ]]
+  [[ "$output" == *"failed with 1 error"* ]]
+}
+
+@test "validate-environment refuses BASHOPTS in the environment when the build runs it" {
+  run env BASHOPTS=cmdhist validate-environment --notify-echo-only
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"BASHOPTS is in the environment - every script would start with the shell options it names"* ]]
+  [[ "$output" == *"failed with 1 error"* ]]
+}
+
+@test "validate-environment leaves those variables to validate-container in a deploy" {
+  : > "${TEST_RUN_BASE}/bash-env"
+  run env BASH_ENV="${TEST_RUN_BASE}/bash-env" POSIXLY_CORRECT= SHELLOPTS=hashall BASHOPTS=cmdhist validate-environment
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"validation passed"* ]]
+}

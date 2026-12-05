@@ -117,6 +117,26 @@ MOCK
 }
 
 # =============================================================================
+# Variables that change how bash runs every script - the rule in
+# lib/refused-variables.bash, which validate-environment applies when the build
+# runs it and this applies in a deploy. Each one is covered by itself there.
+# Given with env, never exported here: exported, they would change how bats
+# itself runs.
+# =============================================================================
+
+@test "validate-container refuses each variable that changes how bash runs every script" {
+  echo "test-passphrase" > "${TEST_MOUNT_BASE}/secret/environmentPassphrase"
+  : > "${TEST_RUN_BASE}/bash-env"
+  run env BASH_ENV="${TEST_RUN_BASE}/bash-env" POSIXLY_CORRECT= SHELLOPTS=hashall BASHOPTS=cmdhist validate-container
+  [ "$status" -eq 44 ]
+  [[ "$output" == *"BASH_ENV is set to '${TEST_RUN_BASE}/bash-env' - "* ]]
+  [[ "$output" == *"POSIXLY_CORRECT is set - "* ]]
+  [[ "$output" == *"SHELLOPTS is in the environment - "* ]]
+  [[ "$output" == *"BASHOPTS is in the environment - "* ]]
+  [[ "$output" == *"failed with 4 errors"* ]]
+}
+
+# =============================================================================
 # Cleanup policy - extracted to work files, then validated against its schema
 #
 # The extraction is what later deploy scripts read; the validation is a second

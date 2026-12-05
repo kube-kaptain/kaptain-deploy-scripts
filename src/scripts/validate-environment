@@ -8,9 +8,13 @@ set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
 source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/refused-variables.bash
+source "${RUN_BASE_PATH:-/kd}/bin/lib/refused-variables.bash"
 
 # The environment build passes --notify-echo-only when it runs this against the
-# freshly built image, where no chat provider has any credentials mounted.
+# freshly built image, where no chat provider has any credentials mounted. A
+# deploy passes nothing, so the argument also says which of the two this is.
+in_a_deploy=true
 if [[ $# -gt 1 ]]; then
   log "At most one argument accepted, got $#"
   exit "${EXIT_INTERNAL}"
@@ -18,6 +22,7 @@ elif [[ $# -eq 1 ]]; then
   case "${1:-}" in
     --notify-echo-only)
       export NOTIFY_ECHO_ONLY=true
+      in_a_deploy=false
       ;;
     *)
       log "Unknown argument '${1}'"
@@ -97,6 +102,13 @@ fi
 if [[ -z "${LC_ALL+set}" ]]; then
   notify-error "LC_ALL must be 'C.UTF-8' and is not set - use a base image that sets it"
   failures=$((failures + 1))
+fi
+
+# Against a built image, only the image can have set one of these. In a deploy
+# a manifest can have too, and validate-container applies the same rule there.
+if [[ "${in_a_deploy}" == "false" ]]; then
+  refuse_shell_changing_variables
+  failures=$((failures + REFUSED_VARIABLES))
 fi
 
 # Not required: deploy takes it as true when it is not set. When it is set it

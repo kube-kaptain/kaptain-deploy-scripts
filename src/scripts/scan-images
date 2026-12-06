@@ -6,10 +6,26 @@
 # Outputs unsorted and sorted unique lists, to work/baseline/oci-images: the
 # "before" list is part of the baseline and record-baseline takes it, and the
 # "after" list is kept beside it for notify-images-changed to compare.
+#
+# The cluster is asked once, for everything in the namespace that runs images,
+# and the images are read out of that one answer:
+#
+#   - Deployments, StatefulSets, DaemonSets and Jobs: their pod template
+#   - CronJobs: the pod template of their job template
+#   - ReplicaSets: their pod template, but only one that nothing owns. A
+#     Deployment's are its own business, and it keeps old ones around.
+#   - Pods: themselves
+#
+# Of each, the images of the containers, the init containers and the ephemeral
+# containers.
+#
+# A scan that cannot read the cluster says so in the log and carries on with no
+# images: the lists are for telling people what changed, and a deploy does not
+# fail for the want of that.
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 if [[ $# -ne 1 ]]; then
   echo "Usage: scan-images <label>" >&2
@@ -22,49 +38,36 @@ base="${RUN_BASE_PATH:-/kd}"
 output_dir="${base}/work/baseline/oci-images"
 unsorted="${output_dir}/oci-images-${label}-unsorted"
 sorted="${output_dir}/oci-images-${label}-sorted"
+errors="${output_dir}/oci-images-${label}-errors"
+
+# Every image in what the cluster answered, one to a line
+# shellcheck disable=SC2016 # A yq expression, not shell
+IMAGES='
+  .items[]
+  | select(.kind != "ReplicaSet" or ((.metadata.ownerReferences // []) | length) == 0)
+  | (.spec.template.spec, .spec.jobTemplate.spec.template.spec, (select(.kind == "Pod") | .spec))
+  | select(. != null)
+  | (.containers[], .initContainers[], .ephemeralContainers[])
+  | .image
+  | select(. != null)
+'
 
 log "Scanning namespace for all oci images declared and in use..."
 
 mkdir -p "${output_dir}"
 
-# Workload types with pod templates (recursive descent handles varying nesting)
-workload_types=(
-  deployments
-  statefulsets
-  daemonsets
-  jobs
-  cronjobs
-)
+if images=$(k2 scan-images get deployments,statefulsets,daemonsets,jobs,cronjobs,replicasets,pods -o json 2> "${errors}" | yq -p=json -N "${IMAGES}"); then
+  rm -f "${errors}"
+else
+  log "Could not read what is running to scan its images: $(head -n 1 "${errors}")"
+  images=""
+fi
 
-: > "${unsorted}"
-
-for workload in "${workload_types[@]}"; do
-  for image in $(k get "${workload}" -o jsonpath='{..spec.template.spec.containers..image}' 2>/dev/null || true); do
-    echo "${image}" >> "${unsorted}"
-  done
-  for image in $(k get "${workload}" -o jsonpath='{..spec.template.spec.initContainers..image}' 2>/dev/null || true); do
-    echo "${image}" >> "${unsorted}"
-  done
-  for image in $(k get "${workload}" -o jsonpath='{..spec.template.spec.ephemeralContainers..image}' 2>/dev/null || true); do
-    echo "${image}" >> "${unsorted}"
-  done
-done
-
-# ReplicaSets - only standalone ones (no ownerReferences, not managed by a deployment)
-for image in $(k get replicasets -o go-template='{{range .items}}{{if not .metadata.ownerReferences}}{{range .spec.template.spec.containers}}{{.image}} {{end}}{{range .spec.template.spec.initContainers}}{{.image}} {{end}}{{range .spec.template.spec.ephemeralContainers}}{{.image}} {{end}}{{end}}{{end}}' 2>/dev/null || true); do
-  echo "${image}" >> "${unsorted}"
-done
-
-# Pods
-for image in $(k get pods -o jsonpath='{..spec.containers..image}' 2>/dev/null || true); do
-  echo "${image}" >> "${unsorted}"
-done
-for image in $(k get pods -o jsonpath='{..spec.initContainers..image}' 2>/dev/null || true); do
-  echo "${image}" >> "${unsorted}"
-done
-for image in $(k get pods -o jsonpath='{..spec.ephemeralContainers..image}' 2>/dev/null || true); do
-  echo "${image}" >> "${unsorted}"
-done
+if [[ -n "${images}" ]]; then
+  printf '%s\n' "${images}" > "${unsorted}"
+else
+  : > "${unsorted}"
+fi
 
 # Sort unique, removing empty lines
 if [[ -s "${unsorted}" ]]; then

@@ -36,9 +36,9 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/clean-up.bash
 source "${SCRIPT_DIR}/lib/clean-up.bash"
 

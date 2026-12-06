@@ -48,9 +48,9 @@ set -euo pipefail
 export NOTIFY_ECHO_ONLY=true
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) completes a key rotation this way, this is ${ENVIRONMENT_TYPE:-unset}"
@@ -115,7 +115,7 @@ mkdir "${key_dir}/secret"
 # What a deploy that got as far as these left behind, which the steps below
 # would trip over or mix in
 rm -rf "${work}/manifests" "${work}/decrypted" "${self_dir}" "${work}/seed" "${work}/stages" "${work}/child-role-binding" "${outcome}"
-mkdir -p "${work}/manifests" "${work}/decrypted" "${work}/audit/kubectl"
+init
 
 log "Building our own manifests with the key entered..."
 prepare-manifests

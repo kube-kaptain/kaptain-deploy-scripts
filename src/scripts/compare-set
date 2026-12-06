@@ -25,14 +25,14 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 if [[ $# -ne 1 ]]; then
   echo "Usage: compare-set <set-dir>" >&2
   exit "${EXIT_INTERNAL}"
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/reapply.bash
 source "${SCRIPT_DIR}/lib/reapply.bash"
 
@@ -60,7 +60,7 @@ for file in "${set_dir}"/**/*.yaml; do
   wanted="${kept}.wanted.yaml"
   errors="${kept}.err"
 
-  if ! k get -f "${file}" -o yaml > "${live}" 2> "${errors}"; then
+  if ! k2 compare-set get -f "${file}" -o yaml > "${live}" 2> "${errors}"; then
     rm -f "${live}"
     if grep -q "(NotFound)" "${errors}"; then
       rm -f "${errors}"
@@ -72,7 +72,7 @@ for file in "${set_dir}"/**/*.yaml; do
     exit "${EXIT_CLUSTER_UNREADABLE}"
   fi
 
-  if ! k apply --dry-run=server --server-side --field-manager="$(field_manager)" -f "${file}" -o yaml > "${wanted}" 2> "${errors}"; then
+  if ! k2 compare-set apply --dry-run=server --server-side --field-manager="$(field_manager)" -f "${file}" -o yaml > "${wanted}" 2> "${errors}"; then
     # Not left behind unstripped: either could be a Secret
     rm -f "${live}" "${wanted}"
 

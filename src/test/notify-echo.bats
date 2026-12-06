@@ -265,3 +265,107 @@ SCRIPTS_DIR="/kd/bin"
   [ "$status" -eq 0 ]
   [[ "$output" == *"WARNING: notify-warning took 0 seconds (threshold: 0 seconds)"* ]]
 }
+
+# Who called, on every line
+
+# A script called a-script-of-ours that logs one line, in the dir given under
+# a temp dir of its own
+script_that_logs() {
+  CALLER_DIR="$(mktemp -d)/$1"
+  mkdir -p "${CALLER_DIR}"
+  printf '#!/usr/bin/env bash\n/kd/bin/log "hello from it"\n' > "${CALLER_DIR}/a-script-of-ours"
+  chmod +x "${CALLER_DIR}/a-script-of-ours"
+}
+
+A_LINE_FROM_IT='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z a-script-of-ours: +hello from it$'
+
+@test "log names the script that called it, run by itself or handed to bash" {
+  script_that_logs plain
+  run "${CALLER_DIR}/a-script-of-ours"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ${A_LINE_FROM_IT} ]]
+  run bash "${CALLER_DIR}/a-script-of-ours"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ${A_LINE_FROM_IT} ]]
+}
+
+@test "log names the script that called it when the path to it has a space in it" {
+  script_that_logs "a dir with spaces"
+  run "${CALLER_DIR}/a-script-of-ours"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ${A_LINE_FROM_IT} ]]
+}
+
+@test "a dispatcher names the script that called it" {
+  script_that_logs plain
+  printf '#!/usr/bin/env bash\n/kd/bin/notify-info "hello from it"\n' > "${CALLER_DIR}/a-script-of-ours"
+  NOTIFY_ECHO_ONLY=true run "${CALLER_DIR}/a-script-of-ours"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ ${A_LINE_FROM_IT} ]]
+}
+
+# The time on every line
+
+@test "log puts the time now on the line, in UTC" {
+  local before after stamp
+  TZ=UTC printf -v before '%(%Y-%m-%dT%H:%M:%SZ)T' -1
+  run "${SCRIPTS_DIR}/log" "what time is it"
+  TZ=UTC printf -v after '%(%Y-%m-%dT%H:%M:%SZ)T' -1
+  [ "$status" -eq 0 ]
+  stamp="${output%% *}"
+  # Written this way they sort as text in the order they happened
+  [[ ! "${stamp}" < "${before}" ]]
+  [[ ! "${stamp}" > "${after}" ]]
+}
+
+# What a line costs
+#
+# The last pid given out is read before and after, with a builtin so that
+# reading it starts nothing. Each process started takes the next one.
+
+@test "log starts no process but itself" {
+  local before after
+  read -r before < /proc/sys/kernel/ns_last_pid
+  "${SCRIPTS_DIR}/log" "one process" > /dev/null
+  read -r after < /proc/sys/kernel/ns_last_pid
+  [ "${after}" -eq "$(( before + 1 ))" ]
+}
+
+@test "every echo provider starts no process but itself" {
+  local provider before after
+  for provider in notify-info-echo notify-warning-echo notify-error-echo notify-success-echo notify-failure-echo alert-echo; do
+    read -r before < /proc/sys/kernel/ns_last_pid
+    "${SCRIPTS_DIR}/${provider}" "one process" > /dev/null 2>&1
+    read -r after < /proc/sys/kernel/ns_last_pid
+    echo "${provider}: ${before} to ${after}"
+    [ "${after}" -eq "$(( before + 1 ))" ]
+  done
+}
+
+@test "every dispatcher told to echo only starts no process but itself" {
+  local dispatcher before after
+  for dispatcher in notify-info notify-warning notify-error notify-success notify-failure alert; do
+    read -r before < /proc/sys/kernel/ns_last_pid
+    NOTIFY_ECHO_ONLY=true "${SCRIPTS_DIR}/${dispatcher}" "one process" > /dev/null 2>&1
+    read -r after < /proc/sys/kernel/ns_last_pid
+    echo "${dispatcher}: ${before} to ${after}"
+    [ "${after}" -eq "$(( before + 1 ))" ]
+  done
+}
+
+@test "every dispatcher starts itself and each of its providers, and nothing else" {
+  local dispatcher provider providers before after
+  for dispatcher in notify-info notify-warning notify-error notify-success notify-failure alert; do
+    providers=0
+    for provider in "${SCRIPTS_DIR}/${dispatcher}"-*; do
+      if [[ -x "${provider}" ]]; then
+        providers=$((providers + 1))
+      fi
+    done
+    read -r before < /proc/sys/kernel/ns_last_pid
+    "${SCRIPTS_DIR}/${dispatcher}" "a process each" > /dev/null 2>&1
+    read -r after < /proc/sys/kernel/ns_last_pid
+    echo "${dispatcher}: ${providers} providers, ${before} to ${after}"
+    [ "${after}" -eq "$(( before + 1 + providers ))" ]
+  done
+}

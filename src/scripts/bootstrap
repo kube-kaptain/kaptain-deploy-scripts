@@ -24,7 +24,7 @@ set -euo pipefail
 # Nothing here can reach a chat provider's credentials, and nothing should try
 export NOTIFY_ECHO_ONLY=true
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 LIB_DIR="${SCRIPT_DIR}/lib"
 
 # shellcheck source=src/scripts/lib/token-format.bash
@@ -34,6 +34,9 @@ base="${RUN_BASE_PATH:-/kd}"
 work="${base}/work"
 bootstrap_dir="${base}/bootstrap"
 passphrase_file="${MOUNT_BASE_PATH:-}/secret/environmentPassphrase"
+
+# The dirs every step assumes are there, before anything else
+init
 
 if ! validate-tooling; then
   notify-error "Tooling validation failed - use an appropriate base image and build process"
@@ -70,11 +73,6 @@ if [[ -n "${existing_manifests}" ]]; then
 ${existing_manifests}"
   exit 1
 fi
-
-log "Initialising structure..."
-mkdir -p "${work}/manifests"
-mkdir -p "${work}/decrypted"
-mkdir -p "${work}/audit"
 
 prepare-manifests
 decrypt-secrets

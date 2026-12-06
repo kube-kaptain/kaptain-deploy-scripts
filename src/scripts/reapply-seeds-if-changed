@@ -41,16 +41,16 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 # shellcheck source=src/scripts/lib/timestamp.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/timestamp.bash"
 
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy seeds child environments, this is ${ENVIRONMENT_TYPE:-unset}"
   exit "${EXIT_INTERNAL}"
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/reapply.bash
 source "${SCRIPT_DIR}/lib/reapply.bash"
 
@@ -125,7 +125,7 @@ reapply_child() {
   # Nothing of the child's that keelson could be writing to: the whole set in
   # one apply
   if [[ -z "${live}" ]]; then
-    if ! apply "${child_dir}" > "${apply_log}" 2>&1; then
+    if ! apply2 reapply-seeds-if-changed "${child_dir}" > "${apply_log}" 2>&1; then
       notify-error "Reapplying the ${child} manifests failed - inspect ${apply_log}"
       exit "${EXIT_APPLY_REFUSED}"
     fi
@@ -157,7 +157,7 @@ reapply_child() {
   # The deployer CronJob is named for the child, so that is its name
   local job
   job="${child}-reapply-$(date -u '+%s')"
-  if ! k create job --from="cronjob/${child}" "${job}" >> "${apply_log}" 2>&1; then
+  if ! k2 reapply-seeds-if-changed create job --from="cronjob/${child}" "${job}" >> "${apply_log}" 2>&1; then
     notify-error "Could not start Job ${job} from the ${child} CronJob - inspect ${apply_log}"
     exit "${EXIT_APPLY_REFUSED}"
   fi

@@ -59,9 +59,9 @@ EXIT_SECRETS_NOT_DECRYPTED=49
 # A declared kind is not served by the cluster
 EXIT_KIND_NOT_SERVED=50
 # The manifest set is the wrong shape: a file that is not .yaml, several
-# documents in one, a seed-and-compare marker in the wrong place, no own set,
-# a prerequisite or postdeploy job where it cannot be, a file named as a job
-# that is not one
+# documents in one, a Pod declared by itself, a seed-and-compare marker in the
+# wrong place, no own set, a prerequisite or postdeploy job where it cannot be,
+# a file named as a job that is not one
 EXIT_MANIFEST_SET_INVALID=51
 # A CRD or Namespace where only a run-platform may bring one
 EXIT_RUN_PLATFORM_ONLY_KIND=52

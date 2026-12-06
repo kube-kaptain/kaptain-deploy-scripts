@@ -5,5 +5,5 @@
 # Forwarder: .sha256.aes256 is equivalent to .sha256.aes256.10k
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin/plugins/decryption-providers"
 exec "${SCRIPT_DIR}/decrypt-sha256.aes256.10k" "$@"

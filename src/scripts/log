@@ -7,7 +7,9 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/notify-caller.bash
+source "${RUN_BASE_PATH:-/kd}/bin/lib/notify-caller.bash"
 
 if [[ $# -eq 0 ]]; then
   echo "Usage: log <message>" >&2
@@ -15,22 +17,9 @@ if [[ $# -eq 0 ]]; then
   exit "${EXIT_INTERNAL}"
 fi
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="${RUN_BASE_PATH:-/kd}/bin"
 
-# Identify calling script name for echo provider
-# Duplicated in src/scripts/lib/log.bash - keep in sync
-# Get parent's full command line, skip interpreter if present, basename it
-NOTIFY_CALLER=$(ps -o args= -p ${PPID} 2>/dev/null | # Full command line of the caller passed into awk:
-  awk '{
-         # Skip any interpreter, get the script path
-         cmd = ($1 ~ /(bash|sh)$/) ? $2 : $1
-
-         # Split the path on /
-         n = split(cmd, parts, "/")
-
-         # Print the last segment (the basename)
-         print parts[n]
-       }') || true
-export NOTIFY_CALLER="${NOTIFY_CALLER:-UNKNOWN_CALLER}"
+# The name of the script that called, for the echo provider to put on the line
+find_notify_caller
 
 exec "${script_dir}/notify-info-echo" "$@"

@@ -8,7 +8,7 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 if [[ $# -eq 0 ]]; then
   echo "Usage: notify-success-echo <message>" >&2
@@ -17,8 +17,8 @@ if [[ $# -eq 0 ]]; then
 fi
 
 message="$*"
-timestamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NOTIFY_CALLER_WIDTH=$(cat "${script_dir}/lib/notify-caller-width")
+printf -v timestamp '%(%Y-%m-%dT%H:%M:%SZ)T' -1
+script_dir="${RUN_BASE_PATH:-/kd}/bin"
+read -r NOTIFY_CALLER_WIDTH < "${script_dir}/lib/notify-caller-width"
 
 printf "%s %-${NOTIFY_CALLER_WIDTH}s SUCCESS: %s\n" "${timestamp}" "${NOTIFY_CALLER:-UNKNOWN_CALLER}:" "${message}"

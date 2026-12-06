@@ -8,9 +8,11 @@
 # and the same pods, so what decides both is here and nowhere else.
 
 # Every pod template in a document: each map whose spec holds a containers
-# list. That is a Pod itself, a Deployment's template, a CronJob's job template
-# and the same in any custom kind. A CRD's schema describing such a thing has a
-# map there, not a list, and is not matched.
+# list. That is a Deployment's template, a CronJob's job template and the same
+# in any custom kind. A Pod declared by itself would be one too, and
+# validate-manifests refuses those before anything here reads the set. A CRD's
+# schema describing such a thing has a map there, not a list, and is not
+# matched.
 # shellcheck disable=SC2016,SC2034 # A yq expression, not shell; used by sourcing scripts
 POD_TEMPLATES='[.. | select(tag == "!!map") | select(.spec | tag == "!!map") | select(.spec.containers | tag == "!!seq")]'
 

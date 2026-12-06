@@ -25,12 +25,32 @@ setup_test_dirs() {
   mkdir -p "${TEST_RUN_BASE}/manifests"
   mkdir -p "${TEST_RUN_BASE}/work"
 
+  # The scripts, where every one of them looks for its libraries, its plugins
+  # and its data: bin under the base path, as /kd/bin is in an image
+  ln -s "${SCRIPTS_DIR}" "${TEST_RUN_BASE}/bin"
+
   # Create required directory structure under MOUNT_BASE_PATH
   mkdir -p "${TEST_MOUNT_BASE}/secret"
   mkdir -p "${TEST_MOUNT_BASE}/configmap"
 
   # Put mock bin first on PATH so mocks take priority
   export PATH="${TEST_MOCK_BIN}:${SCRIPTS_DIR}:${PATH}"
+
+  # k2, which the scripts call the cluster through, in every test: it takes the
+  # caller off the front and hands the rest to whatever k the test has, so a
+  # test's stand-in for k, or the standard one, answers for both. The real k2
+  # checks nothing. This one does, so that a call with its caller forgotten, or
+  # wrong, fails the test it is made in: the caller has to be the name of a
+  # script of ours.
+  cat > "${TEST_MOCK_BIN}/k2" << MOCK
+#!/usr/bin/env bash
+if [[ -z "\${1:-}" || ! -f "${SCRIPTS_DIR}/\$1" ]]; then
+  echo "mock k2: '\${1:-}' is not the name of a script of ours, in: k2 \$*" >&2
+  exit 42
+fi
+exec k "\${@:2}"
+MOCK
+  chmod +x "${TEST_MOCK_BIN}/k2"
 }
 
 teardown_test_dirs() {
@@ -48,6 +68,11 @@ install_mock_k() {
 
   cat > "${TEST_MOCK_BIN}/k-standard" << 'MOCK'
 #!/usr/bin/env bash
+# As the real k does before it runs anything: its audit file, written into a
+# dir it takes to be there and does not look for. init makes that dir, so a
+# step that calls k before its entry point has called init fails here as it
+# would in a pod.
+echo "$*" > "${RUN_BASE_PATH}/work/audit/kubectl/mock-k" || exit 1
 echo "$@" >> "${RUN_BASE_PATH}/work/k-commands.log"
 
 # Discovery: one file per served group/version, 404 for anything else
@@ -236,13 +261,89 @@ if [[ "$1" == "get" && "$2" == "persistentvolume" ]]; then
   exit 1
 fi
 
-# delete <resource> <name>: works, unless a test said that name will not go
+# delete <resource>/<name> ...: each one goes, unless a test said otherwise:
+#
+#   delete-fails/<name>              will not go, whatever kind it is
+#   delete-fails/<resource>/<name>   will not go, that one kind of it only
+#   delete-gone/<name>               has gone already: a failure as kubectl has
+#                                    it, and nothing said and no failure when
+#                                    asked with --ignore-not-found
+#   delete-errors                    the delete fails though everything goes
+#
+# What will not go stays in mock-k-cluster/namespace, and the rest is taken out
+# of it, so the get below finds what is still there.
 if [[ "$1" == "delete" ]]; then
-  if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/delete-fails/$3" ]]; then
-    echo "error: timed out waiting for the condition on $2/$3" >&2
+  cluster="${RUN_BASE_PATH}/work/mock-k-cluster"
+  delete_status=0
+  for target in "${@:2}"; do
+    [[ "${target}" == */* ]] || continue
+    resource="${target%%/*}"
+    name="${target#*/}"
+    if [[ -f "${cluster}/delete-fails/${name}" || -f "${cluster}/delete-fails/${resource}/${name}" ]]; then
+      echo "error: timed out waiting for the condition on ${resource}/${name}" >&2
+      delete_status=1
+      continue
+    fi
+    if [[ -f "${cluster}/delete-gone/${name}" && " $* " != *" --ignore-not-found "* ]]; then
+      echo "Error from server (NotFound): ${resource} \"${name}\" not found" >&2
+      delete_status=1
+    elif [[ ! -f "${cluster}/delete-gone/${name}" ]]; then
+      echo "${resource} \"${name}\" deleted"
+    fi
+    # Gone from the namespace: the file is <Kind>-<apiVersion>-<name>, and the
+    # resource name begins with the kind in lower case and an s
+    for live_file in "${cluster}/namespace"/*; do
+      [[ -f "${live_file}" ]] || continue
+      file_name="${live_file##*/}"
+      file_kind="${file_name%%-*}"
+      file_rest="${file_name#*-}"
+      if [[ "${file_rest#*-}" == "${name}" && "${resource%%.*}" == "${file_kind,,}s" ]]; then
+        rm "${live_file}"
+      fi
+    done
+  done
+  if [[ -f "${cluster}/delete-errors" ]]; then
+    echo "error: something went wrong after everything was removed" >&2
+    delete_status=1
+  fi
+  exit "${delete_status}"
+fi
+
+# get <resource>/<name> ... --ignore-not-found -o json: which of them are still
+# in mock-k-cluster/namespace. As kubectl answers: nothing at all for none, the
+# thing itself for one and a list for more. still-there-fails makes it fail.
+if [[ "$1" == "get" && "$2" == */* && " $* " == *" --ignore-not-found "* ]]; then
+  cluster="${RUN_BASE_PATH}/work/mock-k-cluster"
+  if [[ -f "${cluster}/still-there-fails" ]]; then
+    echo "Error from server (Forbidden): cannot get resource in the namespace" >&2
     exit 1
   fi
-  echo "$2 \"$3\" deleted"
+  found=()
+  for target in "${@:2}"; do
+    [[ "${target}" == */* ]] || continue
+    resource="${target%%/*}"
+    name="${target#*/}"
+    for live_file in "${cluster}/namespace"/*; do
+      [[ -f "${live_file}" ]] || continue
+      file_name="${live_file##*/}"
+      file_kind="${file_name%%-*}"
+      file_rest="${file_name#*-}"
+      if [[ "${file_rest#*-}" == "${name}" && "${resource%%.*}" == "${file_kind,,}s" ]]; then
+        found+=("$(<"${live_file}")")
+      fi
+    done
+  done
+  if [[ ${#found[@]} -eq 1 ]]; then
+    printf '%s\n' "${found[0]}"
+  elif [[ ${#found[@]} -gt 1 ]]; then
+    printf '{"apiVersion":"v1","kind":"List","items":['
+    separator=""
+    for object in "${found[@]}"; do
+      printf '%s%s' "${separator}" "${object}"
+      separator=","
+    done
+    printf ']}\n'
+  fi
   exit 0
 fi
 
@@ -375,6 +476,38 @@ if [[ "$1" == "get" && ("$*" == *"-o yaml"* || "$*" == *"-o name"*) && -n "${man
   fi
   echo "Error from server (NotFound): mocks \"$(basename "${manifest}")\" not found" >&2
   exit 1
+fi
+
+# apply --dry-run=server -f <file> [-f <file> ...], asking for nothing back:
+# validation, of one file or of many in the one call. As kubectl does it: every
+# file is tried, each that passes gets a line on stdout naming its object (kind
+# in lower case, a dot and its API group if it has one, a slash and its name),
+# each that a test said is refused, with dry_run_refuses, gets a line on stderr
+# and none on stdout, and the call fails if any was refused.
+if [[ "$1" == "apply" && "$*" == *"--dry-run=server"* && "$*" != *" -o "* && "$*" != *" -R "* && -f "${manifest}" ]]; then
+  refused_any=false
+  previous=""
+  for argument in "$@"; do
+    if [[ "${previous}" == "-f" ]]; then
+      IFS='|' read -r kind api_version name <<< "$(yq '[.kind // "", .apiVersion // "", .metadata.name // ""] | join("|")' "${argument}")"
+      object="${kind,,}"
+      if [[ "${api_version}" == */* ]]; then
+        object+=".${api_version%%/*}"
+      fi
+      object+="/${name}"
+      if [[ -f "${cluster}/dry-run-refuses" ]] && grep -qxF -- "${argument}" "${cluster}/dry-run-refuses"; then
+        echo "Error from server (Invalid): ${kind} \"${name}\" is invalid: spec: Invalid value: refused for the test" >&2
+        refused_any=true
+      else
+        echo "${object} serverside-applied (server dry run)"
+      fi
+    fi
+    previous="${argument}"
+  done
+  if [[ "${refused_any}" == "true" ]]; then
+    exit 1
+  fi
+  exit 0
 fi
 
 # apply --dry-run=server ... -o yaml: what the object would become. The
@@ -619,6 +752,13 @@ MOCK
 
 child_role_binding_script_refuses() {
   touch "${RUN_BASE_PATH}/work/role-binding-refused-$1"
+}
+
+# Have the fake cluster refuse one manifest file whenever it is dry-run for
+# validation, by itself or among others, and pass the rest
+dry_run_refuses() {
+  mkdir -p "${RUN_BASE_PATH}/work/mock-k-cluster"
+  echo "$1" >> "${RUN_BASE_PATH}/work/mock-k-cluster/dry-run-refuses"
 }
 
 # Every dry-run is rejected, everything else behaves as the standard mock does.

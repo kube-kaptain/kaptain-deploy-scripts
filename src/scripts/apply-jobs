@@ -51,9 +51,9 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 # shellcheck source=src/scripts/lib/timestamp.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/timestamp.bash"
 
 if [[ $# -ne 1 ]] || [[ "$1" != "prerequisite" && "$1" != "postdeploy" ]]; then
   echo "Usage: apply-jobs <prerequisite|postdeploy>" >&2
@@ -69,7 +69,7 @@ audit_dir="${base}/work/audit"
 apply_log="${audit_dir}/apply-${stage}.log"
 purpose="${stage}-jobs"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/poll.bash
 source "${SCRIPT_DIR}/lib/poll.bash"
 
@@ -132,7 +132,7 @@ if ! stage_jobs=$(yq -N "${JOBS}" "${manifests[@]}"); then
   exit "${EXIT_MANIFEST_UNREADABLE}"
 fi
 
-if ! apply "${stage_dir}" > "${apply_log}" 2>&1; then
+if ! apply2 apply-jobs "${stage_dir}" > "${apply_log}" 2>&1; then
   notify-error "Applying the ${stage} jobs failed - inspect ${apply_log}"
   exit "${EXIT_APPLY_REFUSED}"
 fi
@@ -175,7 +175,7 @@ while true; do
     name="${entry%%|*}"
     relative="${entry#*|}"
 
-    if ! live=$(k get -f "${stage_dir}/${relative}" -o yaml 2> "${error_file}"); then
+    if ! live=$(k2 apply-jobs get -f "${stage_dir}/${relative}" -o yaml 2> "${error_file}"); then
       if grep -q "(NotFound)" "${error_file}"; then
         notify-once "${purpose}" "Job ${name} is gone from the cluster, deleted or cleaned up by its ttlSecondsAfterFinished, so how it ended cannot be told. No longer waiting for it."
         continue

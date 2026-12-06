@@ -31,16 +31,17 @@
 #
 # A workload's pods are the ones labelled app or app.kubernetes.io/name with
 # its name, which is what Kaptain requires on every pod template. A pod template
-# with neither is logged, and its pods are not recorded. A bare Pod is its own
-# pod. Pods that have finished (Succeeded, Failed) or are being deleted are left
-# out: their counts can no longer rise.
+# with neither is logged, and its pods are not recorded. Pods that have
+# finished (Succeeded, Failed) or are being deleted are left out: their counts
+# can no longer rise. A Pod declared by itself is never among the workloads:
+# validate-manifests refuses one.
 #
 # Runs once per container. A baseline taken again after an apply would not be
 # one, so if work/baseline is already there it refuses.
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 base="${RUN_BASE_PATH:-/kd}"
 manifests_dir="${base}/work/manifests"
@@ -56,7 +57,7 @@ new_jobs="${baseline_dir}/new-jobs"
 # How a workload is told from any other manifest, which pods count and how
 # their restarts are counted: shared with monitor-environment, which has to
 # find the same ones after the deploy
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/workloads.bash
 source "${SCRIPT_DIR}/lib/workloads.bash"
 
@@ -113,7 +114,7 @@ awk -F'|' '$1 != "Job"' "${to_check}" > "${long_running}"
 # 4. The restart count and uid of every live pod of a long-running workload.
 # One read of the namespace's pods, then each workload picks its own out of it.
 # shellcheck disable=SC2154 # ENVIRONMENT set by final environment image build, validated by validate-environment
-if ! pods=$(k get pods -o json | yq -p=json -N "${LIVE_PODS}"); then
+if ! pods=$(k2 record-baseline get pods -o json | yq -p=json -N "${LIVE_PODS}"); then
   notify-error "Could not read the pods in ${ENVIRONMENT} to record their restart counts"
   exit "${EXIT_CLUSTER_UNREADABLE}"
 fi
@@ -121,11 +122,6 @@ fi
 : > "${restart_counts}.unsorted"
 while IFS='|' read -r kind name file; do
   [[ -n "${kind}" ]] || continue
-
-  if [[ "${kind}" == "Pod" ]]; then
-    awk -F'|' -v name="${name}" '$1 == name { print $1 "|" $4 "|" $5 }' <<< "${pods}" >> "${restart_counts}.unsorted"
-    continue
-  fi
 
   # shellcheck disable=SC2016 # A yq expression, not shell
   if ! labelled=$(NAME="${name}" yq "${POD_TEMPLATES}"' | .[0].metadata.labels | (.app == strenv(NAME) or .["app.kubernetes.io/name"] == strenv(NAME))' "${manifests_dir}/${file}"); then
@@ -151,7 +147,7 @@ error_file="$(mktemp)"
 while IFS='|' read -r kind name file; do
   [[ "${kind}" == "Job" ]] || continue
 
-  if k get -f "${manifests_dir}/${file}" -o name > /dev/null 2> "${error_file}" < /dev/null; then
+  if k2 record-baseline get -f "${manifests_dir}/${file}" -o name > /dev/null 2> "${error_file}" < /dev/null; then
     continue
   fi
   if ! grep -q "(NotFound)" "${error_file}"; then

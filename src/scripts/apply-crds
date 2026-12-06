@@ -28,9 +28,9 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 # shellcheck source=src/scripts/lib/timestamp.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/timestamp.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/timestamp.bash"
 
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy applies CRDs, this is ${ENVIRONMENT_TYPE:-unset}"
@@ -65,7 +65,7 @@ for crd in "${crds[@]}"; do
   audit_file="${validation_dir}/${relative//\//_}"
   audit_file="${audit_file%.yaml}.txt"
 
-  if ! k apply --dry-run=server --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE}/${ENVIRONMENT:-}" -f "${crd}" > "${audit_file}" 2>&1; then
+  if ! k2 apply-crds apply --dry-run=server --server-side --field-manager="kaptain/${ENVIRONMENT_TYPE}/${ENVIRONMENT:-}" -f "${crd}" > "${audit_file}" 2>&1; then
     refused+=("${crd#"${crds_dir}/"}")
   fi
 done
@@ -80,7 +80,7 @@ if [[ ${#refused[@]} -gt 0 ]]; then
   exit "${EXIT_DRY_RUN_REJECTED}"
 fi
 
-if ! apply "${crds_dir}" > "${apply_log}" 2>&1; then
+if ! apply2 apply-crds "${crds_dir}" > "${apply_log}" 2>&1; then
   notify-error "Applying CRDs failed - inspect ${apply_log}"
   exit "${EXIT_APPLY_REFUSED}"
 fi
@@ -95,7 +95,7 @@ while true; do
   still_pending=()
   for crd_name in "${pending[@]}"; do
     # Empty until the cluster has set the condition at all
-    established=$(k get customresourcedefinition "${crd_name}" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>> "${apply_log}" || true)
+    established=$(k2 apply-crds get customresourcedefinition "${crd_name}" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>> "${apply_log}" || true)
     if [[ "${established}" != "True" ]]; then
       still_pending+=("${crd_name}")
     fi

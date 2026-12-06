@@ -22,14 +22,14 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 if [[ $# -ne 1 ]]; then
   echo "Usage: keep-newer-image-tags <set-dir>" >&2
   exit "${EXIT_INTERNAL}"
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="${RUN_BASE_PATH:-/kd}/bin"
 # shellcheck source=src/scripts/lib/reapply.bash
 source "${SCRIPT_DIR}/lib/reapply.bash"
 
@@ -59,7 +59,7 @@ for file in "${set_dir}"/**/*.yaml; do
     # Fetched once, and only for a file that declares a tagged image
     if [[ "${live_fetched}" == "false" ]]; then
       live_fetched=true
-      if ! k get -f "${file}" -o yaml > "${live}" 2> "${live}.err"; then
+      if ! k2 keep-newer-image-tags get -f "${file}" -o yaml > "${live}" 2> "${live}.err"; then
         rm -f "${live}"
         if grep -q "(NotFound)" "${live}.err"; then
           rm -f "${live}.err"

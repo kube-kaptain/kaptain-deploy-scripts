@@ -3,11 +3,14 @@
 # Copyright (c) 2025-2026 Kaptain contributors (Fred Cooke)
 #
 # Validate container runtime structure before deploy.
-# Checks mounted paths, and runs plugin validators, if any.
+# Checks mounted paths and what a manifest must not change, and runs plugin
+# validators, if any.
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/refused-variables.bash
+source "${RUN_BASE_PATH:-/kd}/bin/lib/refused-variables.bash"
 
 log "Validating container up front..."
 
@@ -19,6 +22,24 @@ if [[ -n "${NOTIFY_ECHO_ONLY:-}" ]]; then
   notify-error "NOTIFY_ECHO_ONLY is set at runtime - chat notification would be silently disabled"
   failures=$((failures + 1))
 fi
+
+# The image sets both and validate-environment has checked that it did. A
+# manifest's env section can still change them, and the scripts count on these
+# two values for their times, sort order and character handling.
+if [[ "${TZ:-}" != "UTC" ]]; then
+  notify-error "TZ must be 'UTC', got '${TZ:-}' - remove it from the env section of the manifest that runs this pod"
+  failures=$((failures + 1))
+fi
+
+if [[ "${LC_ALL:-}" != "C.UTF-8" ]]; then
+  notify-error "LC_ALL must be 'C.UTF-8', got '${LC_ALL:-}' - remove it from the env section of the manifest that runs this pod"
+  failures=$((failures + 1))
+fi
+
+# Here for a manifest that sets one of them. validate-environment applies the
+# same rule when the build runs it, for an image that does.
+refuse_shell_changing_variables
+failures=$((failures + REFUSED_VARIABLES))
 
 # Required mount paths
 if [[ ! -d "${mount_base}/secret" ]]; then
@@ -52,7 +73,7 @@ if ! jv "${cleanup_dir}/kaptainpm-schema.json" "${cleanup_dir}/cleanup-policy.ya
 fi
 
 # Run plugin validators
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="${RUN_BASE_PATH:-/kd}/bin"
 shopt -s nullglob
 for validator in "${script_dir}"/validate-container-*; do
   if [[ ! -f "${validator}" ]]; then

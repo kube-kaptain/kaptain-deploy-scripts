@@ -179,7 +179,9 @@ MOCK
 }
 
 @test "complete-key-rotation works in a pod where no deploy has run" {
+  # The work dir as the image has it: there, and empty
   rm -rf "${WORK}"
+  mkdir "${WORK}"
   run complete-key-rotation <<< "${NEW_KEY}"
   [ "$status" -eq 0 ]
   [ -f "${APPLIED}/secret.yaml" ]

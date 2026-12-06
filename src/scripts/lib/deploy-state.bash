@@ -34,5 +34,5 @@ metadata:
   labels:
     kaptain.org/environment: ${ENVIRONMENT}
 YAML
-  apply "${manifest}" >> "${audit_log}" 2>&1
+  apply2 "${0##*/}" "${manifest}" >> "${audit_log}" 2>&1
 }

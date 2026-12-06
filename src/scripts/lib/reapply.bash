@@ -153,7 +153,7 @@ live_object() {
   local error_file
   error_file="$(mktemp)"
 
-  if k get -f "${file}" -o json 2> "${error_file}"; then
+  if k2 "${0##*/}" get -f "${file}" -o json 2> "${error_file}"; then
     rm -f "${error_file}"
   elif grep -q "(NotFound)" "${error_file}"; then
     rm -f "${error_file}"
@@ -191,7 +191,7 @@ apply_at_version() {
   # where a failing step would not otherwise stop anything
   APPLY_REFUSED_AS_STALE=false
   AT_VERSION="${at_version}" yq --inplace '.metadata.resourceVersion = strenv(AT_VERSION)' "${file}" 2> "${errors}" || return
-  apply "${file}" -o json > "${result}" 2> "${errors}" || status=$?
+  apply2 "${0##*/}" "${file}" -o json > "${result}" 2> "${errors}" || status=$?
   yq --inplace 'del(.metadata.resourceVersion)' "${file}" 2>> "${errors}" || return
 
   if [[ ${status} -ne 0 ]] && grep -q "the object has been modified" "${errors}"; then
@@ -215,7 +215,7 @@ apply_all_but() {
 
   # Each step answers for itself, as in apply_at_version
   mv "${file}" "${aside}/" || return
-  apply "${set_dir}" > "${apply_log}" 2>&1 || status=$?
+  apply2 "${0##*/}" "${set_dir}" > "${apply_log}" 2>&1 || status=$?
   mv "${aside}/$(basename "${file}")" "${file}" || return
   rmdir "${aside}" || return
   return "${status}"
@@ -231,7 +231,7 @@ live_workload_template() {
   local error_file
   error_file="$(mktemp)"
 
-  if document=$(k get -f "${file}" -o yaml 2> "${error_file}"); then
+  if document=$(k2 "${0##*/}" get -f "${file}" -o yaml 2> "${error_file}"); then
     rm -f "${error_file}"
     yq '.spec.jobTemplate // .spec.template // ""' <<< "${document}"
   elif grep -q "(NotFound)" "${error_file}"; then

@@ -6,7 +6,7 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 base="${RUN_BASE_PATH:-/kd}"
 source_dir="${base}/manifests"
@@ -20,6 +20,8 @@ fi
 log "Copying as-built manifests to the work dir for processing..."
 # shellcheck disable=SC2086 # Glob expansion intentional - copying all files
 cp -a ${source_dir}/* "${work_dir}/"
+# YQ 4.54.3 and newer refuse to modify a file its owner cannot write
+chmod -R u+w "${work_dir}"
 
 file_count=$(find "${work_dir}" -type f | wc -l)
 log "Copied ${file_count} manifest files to work directory"

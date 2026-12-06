@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 
 failures=0
 checked=0
@@ -68,17 +68,16 @@ check_binary mkdir
 check_binary cat
 check_binary date
 check_binary sleep
-check_binary ps
 check_binary printf
 check_binary sha256sum
 
 echo ""
 echo "Bash version:"
 checked=$((checked + 1))
-if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
-  echo "  OK: bash ${BASH_VERSION} (4+ required)"
+if [[ "${BASH_VERSINFO[0]}" -ge 5 ]]; then
+  echo "  OK: bash ${BASH_VERSION} (5+ required)"
 else
-  echo "  FAIL: bash ${BASH_VERSION} (4+ required)" >&2
+  echo "  FAIL: bash ${BASH_VERSION} (5+ required)" >&2
   failures=$((failures + 1))
 fi
 
@@ -91,6 +90,10 @@ check_bash_feature "regex match operator" '[[ "Hello" =~ ^He ]]'
 check_bash_feature "process substitution" 'read -r line < <(echo test); [[ "${line}" == "test" ]]'
 check_bash_feature "globstar" 'shopt -s globstar'
 check_bash_feature "nullglob" 'shopt -s nullglob'
+# What k and k2 mark every call with: the time to the microsecond, with no
+# process started to ask for it
+# shellcheck disable=SC2016 # Single quotes intentional - code passed to subshell
+check_bash_feature "EPOCHREALTIME (time to the microsecond)" '[[ "${EPOCHREALTIME}" =~ ^[0-9]+[.,][0-9]{6}$ ]]'
 
 echo ""
 echo "Tool behaviour:"
@@ -137,16 +140,17 @@ else
 fi
 
 checked=$((checked + 1))
+# Any 1.4 patch: they are compatible with each other, and more will follow
 age_version=$(age --version 2>/dev/null || echo "unknown")
-if [[ "${age_version}" == "v1.3.1" ]]; then
+if [[ "${age_version}" =~ ^v1\.4\.[0-9]+$ ]]; then
   echo "  OK: age ${age_version}"
 else
-  echo "  FAIL: age ${age_version} (v1.3.1 required)" >&2
+  echo "  FAIL: age ${age_version} (v1.4.x required)" >&2
   failures=$((failures + 1))
 fi
 
 # Run plugin validators
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="${RUN_BASE_PATH:-/kd}/bin"
 for validator in "${script_dir}"/validate-tooling-*; do
   [[ -e "${validator}" ]] || continue
   echo ""

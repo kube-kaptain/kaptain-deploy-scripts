@@ -17,8 +17,10 @@
 # cover them.
 #
 # For every child, before the cluster is asked anything:
-#   - Only .yaml files, the same rule as the tree and for the same reason:
-#     kubectl would apply a .yml or .json that was never dry-run.
+#   - Only .yaml files, and nothing whose name begins with a dot, file or
+#     dir: the same rule as the tree, from lib/manifest-set.bash, and for the
+#     same reason. kubectl would apply a .yml, a .json or a dot file that was
+#     never dry-run.
 #   - No CRD and no Namespace. Those belong to the cluster, not to an
 #     environment, and only the run-platform manages them. An environment
 #     cannot bring them by handing them to its run-platform either. Its build
@@ -31,7 +33,9 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
+# shellcheck source=src/scripts/lib/manifest-set.bash
+source "${RUN_BASE_PATH:-/kd}/bin/lib/manifest-set.bash"
 
 if [[ "${ENVIRONMENT_TYPE:-}" != "meta-env" ]]; then
   notify-error "Only a run-platform (meta-env) deploy validates resources delegated to it, this is ${ENVIRONMENT_TYPE:-unset}"
@@ -52,21 +56,17 @@ mkdir -p "${audit_dir}"
 shopt -s globstar nullglob
 
 # What may be in there at all, for every child, before any dry-run
+dot_entries=()
 not_yaml=()
 children_refused=0
 for child_dir in "${on_behalf_dir}"/*; do
   [[ -d "${child_dir}" ]] || continue
   child=$(basename "${child_dir}")
 
-  manifests=()
-  for entry in "${child_dir}"/**/*; do
-    [[ -f "${entry}" ]] || continue
-    if [[ "${entry}" != *.yaml ]]; then
-      not_yaml+=("${entry#"${on_behalf_dir}/"}")
-      continue
-    fi
-    manifests+=("${entry}")
-  done
+  walk_manifest_set "${child_dir}" "${on_behalf_dir}"
+  dot_entries+=("${MANIFEST_SET_DOT[@]}")
+  not_yaml+=("${MANIFEST_SET_NOT_YAML[@]}")
+  manifests=("${MANIFEST_SET_FILES[@]}")
   [[ ${#manifests[@]} -gt 0 ]] || continue
 
   if ! kinds=$(yq -N '[filename, .kind // ""] | join("|")' "${manifests[@]}"); then
@@ -93,12 +93,24 @@ for child_dir in "${on_behalf_dir}"/*; do
   fi
 done
 
+if [[ ${#dot_entries[@]} -gt 0 ]]; then
+  message="Dot files and dot dirs delegated to this run-platform: ${#dot_entries[@]}"
+  message+=$'\n'"${MANIFEST_SET_DOT_WHY}"
+  for entry in "${dot_entries[@]}"; do
+    message+=$'\n'"  - ${entry}"
+  done
+  notify-error "${message}"
+fi
+
 if [[ ${#not_yaml[@]} -gt 0 ]]; then
   message="Files delegated to this run-platform that are not .yaml: ${#not_yaml[@]}"
   for entry in "${not_yaml[@]}"; do
     message+=$'\n'"  - ${entry}"
   done
   notify-error "${message}"
+fi
+
+if [[ ${#dot_entries[@]} -gt 0 || ${#not_yaml[@]} -gt 0 ]]; then
   exit "${EXIT_MANIFEST_SET_INVALID}"
 fi
 
@@ -118,7 +130,7 @@ for child_dir in "${on_behalf_dir}"/*; do
     audit_file="${audit_file%.yaml}.txt"
     scanned=$((scanned + 1))
 
-    if ! k apply --dry-run=server --server-side --field-manager="kaptain/env/${child}" -f "${manifest}" > "${audit_file}" 2>&1; then
+    if ! k2 validate-on-behalf apply --dry-run=server --server-side --field-manager="kaptain/env/${child}" -f "${manifest}" > "${audit_file}" 2>&1; then
       refused+=("${relative}")
     fi
   done

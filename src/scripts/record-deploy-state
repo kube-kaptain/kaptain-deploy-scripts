@@ -56,9 +56,9 @@
 set -euo pipefail
 
 # shellcheck source=src/scripts/lib/exit-codes.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/exit-codes.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/exit-codes.bash"
 # shellcheck source=src/scripts/lib/deploy-state.bash
-source "$(dirname "${BASH_SOURCE[0]}")/lib/deploy-state.bash"
+source "${RUN_BASE_PATH:-/kd}/bin/lib/deploy-state.bash"
 
 usage() {
   echo "Usage: record-deploy-state phase <phase> [lock] | failed <phase> <exit code> | interrupted | finished <phase>" >&2
@@ -106,7 +106,7 @@ patch="{\"data\":{${keys}}}"
 mkdir -p "${audit_dir}"
 
 write() {
-  k patch configmap "${name}" --type merge -p "${patch}" >> "${audit_log}" 2>&1
+  k2 record-deploy-state patch configmap "${name}" --type merge -p "${patch}" >> "${audit_log}" 2>&1
 }
 
 # A ConfigMap that has gone since claim-deploy made it is made again

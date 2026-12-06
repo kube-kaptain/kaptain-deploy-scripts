@@ -929,6 +929,17 @@ MOCK
   [[ "$output" != *"please report upstream"* ]]
 }
 
+@test "deploy fails on a Pod declared by itself, as a deployment error, before anything is applied" {
+  printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: probe\nspec:\n  containers:\n    - name: main\n      image: example.org/thing:1.0.0\n' \
+    > "${TEST_RUN_BASE}/manifests/pod-probe.yaml"
+  run deploy
+  [ "$status" -eq 51 ]
+  grep -q "^ERROR: Pods declared by themselves: 1$" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -q "^FAILURE: Deployment error during 'Validating manifests'$" "${TEST_RUN_BASE}/work/notifications.log"
+  # The cluster was never asked anything, let alone given anything
+  [ ! -e "${TEST_RUN_BASE}/work/k-commands.log" ]
+}
+
 @test "deploy reports a Secret it cannot name for its checksum as a deployment error with its own exit code" {
   # Marked, and a checksum length longer than a hash is
   export RESOURCE_CHECKSUM_LENGTH=60
@@ -941,6 +952,19 @@ MOCK
 }
 
 # The state it records in the cluster
+
+@test "deploy has its work dirs in place before the first thing that asks the cluster anything: the real claim reads the deploy state and takes it" {
+  # The real claim-deploy, where every other test here has a stand-in. It is
+  # the first step to call k, which fails if its audit dir is not there yet.
+  rm "${TEST_MOCK_BIN}/claim-deploy"
+  export HOSTNAME="run-test-env-this1"
+  run deploy
+  [ "$status" -eq 0 ]
+  grep -q '^patch configmap run-test-env-deploy-state --type merge -p .*"state":"deploying".*"holder":"run-test-env-this1"' "${TEST_RUN_BASE}/work/k-commands.log"
+  # What the claim logs when it cannot read, make or write it
+  run grep -F "the deploy state" "${TEST_RUN_BASE}/work/container.log"
+  [ "$status" -eq 1 ]
+}
 
 @test "deploy claims the deploy first, then records each phase as it begins with the lock it is in, and the end, in that order" {
   run deploy

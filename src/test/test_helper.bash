@@ -234,6 +234,10 @@ fi
 # get <kind>,<kind>,... -o json: everything in the namespace, which is what a
 # test put in mock-k-cluster/namespace, one JSON object to a file. What
 # clean-up-namespaced asks; the stability check's own ask is answered above.
+#
+# As kubectl does, it leaves managedFields out of every object unless asked
+# with --show-managed-fields. A script that forgets to ask sees no field
+# manager on anything, here as on a real cluster.
 if [[ "$1" == "get" && "$2" == *","* && "$3 $4" == "-o json" ]]; then
   if [[ -f "${RUN_BASE_PATH}/work/mock-k-cluster/namespace-fails" ]]; then
     echo "Error from server (Forbidden): cannot list resource in the namespace" >&2
@@ -243,7 +247,11 @@ if [[ "$1" == "get" && "$2" == *","* && "$3 $4" == "-o json" ]]; then
   separator=""
   for live_file in "${RUN_BASE_PATH}/work/mock-k-cluster/namespace"/*; do
     [[ -f "${live_file}" ]] || continue
-    printf '%s%s' "${separator}" "$(<"${live_file}")"
+    live_object="$(<"${live_file}")"
+    if [[ " $* " != *" --show-managed-fields "* ]]; then
+      live_object=$(sed -E 's/,"managedFields":\[[^]]*\]//' <<< "${live_object}")
+    fi
+    printf '%s%s' "${separator}" "${live_object}"
     separator=","
   done
   printf ']}\n'

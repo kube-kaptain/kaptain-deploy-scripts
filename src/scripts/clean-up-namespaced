@@ -62,8 +62,8 @@
 #     Deployment old-api
 #     Service old-api
 #
-# Nothing to remove and nothing left alone is nothing said. Everything goes in
-# one delete. kubectl sends them all and then waits for them all to be gone, so
+# Nothing to remove is said as well, in one message whichever the policy.
+# Everything goes in one delete. kubectl sends them all and then waits for them all to be gone, so
 # they go at the same time and CLEAN_UP_DELETE_TIMEOUT seconds is how long the
 # whole of it may take. Something that had already gone is not a failure:
 # Kubernetes may have removed it first, and gone is what was wanted. It is said
@@ -241,7 +241,7 @@ while IFS='|' read -r kind group resource _; do
 done < "${eligible}"
 
 if [[ -z "${resources}" ]]; then
-  log "No namespaced kind is eligible for clean up, nothing to look at"
+  notify-info "No namespaced kind is eligible for clean up, nothing to check."
   exit 0
 fi
 
@@ -544,10 +544,7 @@ if [[ ${#claims_left_alone[@]} -gt 0 ]]; then
 fi
 
 if [[ ! -s "${candidates_file}" ]]; then
-  log "Clean up found nothing to remove in the namespace (policy ${policy})"
-  if [[ -n "${left_alone_lines}" ]]; then
-    notify-info "${left_alone_lines}"
-  fi
+  notify-info "Clean up found no eligible namespaced resources to remove.${left_alone_lines:+${newline}${left_alone_lines}}"
   exit 0
 fi
 

@@ -183,13 +183,24 @@ with_more_exclusions() {
   [ "$status" -eq 1 ]
 }
 
-@test "clean-up-namespaced says nothing in chat when there is nothing to remove" {
-  policy enabled
-  live Deployment apps/v1 api
+@test "clean-up-namespaced says so in chat when no namespaced kind is eligible at all" {
+  : > "${CLEANUP}/eligible-namespaced"
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
-  grep -qF "Clean up found nothing to remove in the namespace (policy enabled)" "${TEST_RUN_BASE}/work/container.log"
+  [ "$(<"${SENT}")" = "INFO: No namespaced kind is eligible for clean up, nothing to check." ]
+  [ ! -e "${K_LOG}" ]
+}
+
+@test "clean-up-namespaced says so in chat, once, when there is nothing to remove, whichever the policy" {
+  local which
+  for which in dryrun enabled; do
+    rm -f "${SENT}"
+    policy "${which}"
+    live Deployment apps/v1 api
+    run clean-up-namespaced
+    [ "$status" -eq 0 ]
+    [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
+  done
 }
 
 @test "clean-up-namespaced asks once, for the eligible kinds and Job and no others, and for the field managers kubectl would otherwise leave out" {
@@ -373,7 +384,7 @@ EOF
   OWNERS="Deployment apps/v1 envoy-edge" live ReplicaSet apps/v1 envoy-edge-8b7a6c5d4
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
   [ "$(<"${WORKING}/left-alone")" = "Deployment|envoy-edge|owned by Gateway edge
 ReplicaSet|envoy-edge-8b7a6c5d4|owned by Deployment envoy-edge
 ServiceAccount|envoy-edge|owned by Gateway edge
@@ -385,7 +396,7 @@ Service|envoy-edge|owned by Gateway edge" ]
   OWNERS="GatewayClass gateway.networking.k8s.io/v1 edge" live Deployment apps/v1 envoy-edge
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
   [ "$(<"${WORKING}/left-alone")" = "Deployment|envoy-edge|owned by GatewayClass edge" ]
 }
 
@@ -396,7 +407,7 @@ EOF
   OWNERS="Kafka kafka.strimzi.io/v1beta2 events" live Service v1 events-bootstrap
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
   [ "$(<"${WORKING}/left-alone")" = "Service|events-bootstrap|owned by Kafka events" ]
 }
 
@@ -456,7 +467,7 @@ Service|claims-a-declared-configmap|owner ConfigMap settings cannot own a Servic
   OWNERS="ReplicaSet apps/v1 legacy-api-6f5e4d3c2" live Pod v1 legacy-api-6f5e4d3c2-m4n5b
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
   [ "$(<"${WORKING}/left-alone")" = "Deployment|legacy-api|listed in cleanUp.additionalResources
 Pod|legacy-api-6f5e4d3c2-m4n5b|owned by ReplicaSet legacy-api-6f5e4d3c2
 ReplicaSet|legacy-api-6f5e4d3c2|owned by Deployment legacy-api" ]
@@ -468,7 +479,7 @@ ReplicaSet|legacy-api-6f5e4d3c2|owned by Deployment legacy-api" ]
   OWNERS="Widget example.org/v1alpha1 kept-one" live Service v1 made-for-kept-one
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
   [ "$(<"${WORKING}/left-alone")" = "Service|made-for-kept-one|owned by Widget kept-one
 Widget|kept-one|kept on purpose (ours.txt)" ]
 }
@@ -478,7 +489,7 @@ Widget|kept-one|kept on purpose (ours.txt)" ]
   OWNERS="Deployment apps/v1 gone;Deployment apps/v1 api" live ReplicaSet apps/v1 shared
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
   [ "$(<"${WORKING}/left-alone")" = "ReplicaSet|shared|owned by Deployment api" ]
 }
 
@@ -514,7 +525,7 @@ Widget|kept-one|kept on purpose (ours.txt)" ]
   OWNERS="Job batch/v1 migrate-1.4.2" live Pod v1 migrate-1.4.2-h6j7k
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
   [ "$(<"${WORKING}/left-alone")" = "Job|migrate-1.4.2|applied by a deploy of this environment, left for the clean up of accumulating Jobs
 Pod|migrate-1.4.2-h6j7k|owned by Job migrate-1.4.2" ]
 }
@@ -526,7 +537,7 @@ Pod|migrate-1.4.2-h6j7k|owned by Job migrate-1.4.2" ]
   OWNERS="Job batch/v1 run-omg-reapply-1796500000" live Pod v1 run-omg-reapply-1796500000-x2c3v
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ ! -e "${SENT}" ]
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove." ]
   [ "$(<"${WORKING}/left-alone")" = "Job|run-omg-reapply-1796500000|owned by CronJob run-omg
 Pod|run-omg-reapply-1796500000-x2c3v|owned by Job run-omg-reapply-1796500000" ]
 }
@@ -697,7 +708,8 @@ Left alone, removing it could destroy its data:
   VOLUME=pv-doomed live PersistentVolumeClaim v1 data-old-db-0
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ "$(<"${SENT}")" = "INFO: Left alone, removing it could destroy its data:
+  [ "$(<"${SENT}")" = "INFO: Clean up found no eligible namespaced resources to remove.
+Left alone, removing it could destroy its data:
   PersistentVolumeClaim data-old-db-0" ]
 }
 

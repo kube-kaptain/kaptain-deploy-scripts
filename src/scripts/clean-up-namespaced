@@ -259,7 +259,7 @@ while IFS='|' read -r kind group resource _ _ _ excluded_by; do
 done < "${excluded_kinds_file}"
 
 # What is live, of those kinds only
-if ! live=$(k2 clean-up-namespaced get "${resources}" -o json 2> "${work_dir}/live.err" | OUR_MANAGER="${our_manager}" yq -p=json -N "${LIVE}"); then
+if ! live=$(k2 clean-up-namespaced get "${resources}" -o json --show-managed-fields 2> "${work_dir}/live.err" | OUR_MANAGER="${our_manager}" yq -p=json -N "${LIVE}"); then
   notify-error "Could not read what is in the namespace - inspect ${work_dir}/live.err"
   exit "${EXIT_CLUSTER_UNREADABLE}"
 fi

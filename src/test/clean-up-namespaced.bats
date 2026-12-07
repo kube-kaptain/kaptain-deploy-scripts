@@ -192,10 +192,10 @@ with_more_exclusions() {
   grep -qF "Clean up found nothing to remove in the namespace (policy enabled)" "${TEST_RUN_BASE}/work/container.log"
 }
 
-@test "clean-up-namespaced asks once, for the eligible kinds and Job and no others" {
+@test "clean-up-namespaced asks once, for the eligible kinds and Job and no others, and for the field managers kubectl would otherwise leave out" {
   run clean-up-namespaced
   [ "$status" -eq 0 ]
-  [ "$(<"${K_LOG}")" = "get cronjobs.batch,deployments.apps,persistentvolumeclaims,pods,replicasets.apps,serviceaccounts,services,widgets.example.org,jobs.batch -o json" ]
+  [ "$(<"${K_LOG}")" = "get cronjobs.batch,deployments.apps,persistentvolumeclaims,pods,replicasets.apps,serviceaccounts,services,widgets.example.org,jobs.batch -o json --show-managed-fields" ]
 }
 
 @test "clean-up-namespaced takes no notice of something of a kind it did not ask for" {

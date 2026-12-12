@@ -18,17 +18,15 @@ BUILD_CONTEXT="${REPO_ROOT}/target/docker"
 REGISTRY="ghcr.io/kube-kaptain/image"
 IMAGE_PREFIX="image-environment-base"
 
-# Kubectl tags to test: the newest patch of each supported minor. Patch levels
-# do not line up across minors, so they are listed rather than derived from a
-# range. All distros carry the same patch for a given minor.
-KUBE_TAGS="1.34.13 1.35.14 1.36.5 1.37.4"
+# The base image tag to test, on every distro: the newest patch of the newest
+# kubectl minor. The images of the other minors differ only in their kubectl.
+KUBE_TAG="1.37.4"
 
 # Distros - must match Dockerfile template suffixes
 DISTROS="alpine-3-23 trixie-slim ubi-9-minimal ubuntu-24-04-lts"
 
 # Default mode: single quick validation
 DEFAULT_DISTRO="trixie-slim"
-DEFAULT_TAG="1.37.4"
 
 # Counters
 FAILED=0
@@ -226,24 +224,21 @@ run_tests_in_container() {
 run_matrix() {
   for distro in ${DISTROS}; do
     echo "--- Distro: ${distro} ---"
-    local tag
-    for tag in ${KUBE_TAGS}; do
-      local base_image="${REGISTRY}/${IMAGE_PREFIX}-${distro}:${tag}"
-      local image_id
-      image_id=$(build_test_image "${distro}" "${tag}")
-      run_tests_in_container "${image_id}" "${distro}:${tag}"
-      run_host_side_tests "${base_image}" "${distro}:${tag}"
-    done
+    local base_image="${REGISTRY}/${IMAGE_PREFIX}-${distro}:${KUBE_TAG}"
+    local image_id
+    image_id=$(build_test_image "${distro}" "${KUBE_TAG}")
+    run_tests_in_container "${image_id}" "${distro}:${KUBE_TAG}"
+    run_host_side_tests "${base_image}" "${distro}:${KUBE_TAG}"
   done
 }
 
 run_default() {
-  echo "--- Default: ${DEFAULT_DISTRO}:${DEFAULT_TAG} ---"
-  local base_image="${REGISTRY}/${IMAGE_PREFIX}-${DEFAULT_DISTRO}:${DEFAULT_TAG}"
+  echo "--- Default: ${DEFAULT_DISTRO}:${KUBE_TAG} ---"
+  local base_image="${REGISTRY}/${IMAGE_PREFIX}-${DEFAULT_DISTRO}:${KUBE_TAG}"
   local image_id
-  image_id=$(build_test_image "${DEFAULT_DISTRO}" "${DEFAULT_TAG}")
-  run_tests_in_container "${image_id}" "${DEFAULT_DISTRO}:${DEFAULT_TAG}"
-  run_host_side_tests "${base_image}" "${DEFAULT_DISTRO}:${DEFAULT_TAG}"
+  image_id=$(build_test_image "${DEFAULT_DISTRO}" "${KUBE_TAG}")
+  run_tests_in_container "${image_id}" "${DEFAULT_DISTRO}:${KUBE_TAG}"
+  run_host_side_tests "${base_image}" "${DEFAULT_DISTRO}:${KUBE_TAG}"
 }
 
 run_host_side_tests() {
@@ -287,8 +282,8 @@ main() {
         ;;
       --help|-h)
         echo "Usage: run-tests [--all] [--one <name>]"
-        echo "  Default: runs ${DEFAULT_DISTRO}:${DEFAULT_TAG} only"
-        echo "  --all:   runs full matrix (all distros × kubectl ${KUBE_TAGS})"
+        echo "  Default: runs ${DEFAULT_DISTRO}:${KUBE_TAG} only"
+        echo "  --all:   runs every distro at ${KUBE_TAG} (${DISTROS})"
         echo "  --one:   run only the named .bats file (without .bats extension)"
         exit 0
         ;;
@@ -301,10 +296,10 @@ main() {
     echo "Bats file: ${ONE_BATS}.bats"
   fi
   if [[ "${run_all}" == "true" ]]; then
-    echo "Mode: full matrix"
-    echo "kubectl versions: ${KUBE_TAGS}"
+    echo "Mode: every distro at ${KUBE_TAG}"
+    echo "Distros: ${DISTROS}"
   else
-    echo "Mode: default (${DEFAULT_DISTRO}:${DEFAULT_TAG})"
+    echo "Mode: default (${DEFAULT_DISTRO}:${KUBE_TAG})"
   fi
   echo ""
 

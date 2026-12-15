@@ -5,9 +5,9 @@
 # Wrapper for hook-post-versions-and-naming to run the tests. That is the first
 # hook to receive IS_RELEASE.
 #
-# PR builds run the full matrix. Local and release builds run the default
-# single distro and kube version: release builds already passed the full
-# matrix on the PR, and local builds want a quick answer.
+# PR builds run every distro. Local and release builds run the default single
+# distro: release builds already passed every distro on the PR, and local
+# builds want a quick answer.
 set -euo pipefail
 
 "$(dirname "${BASH_SOURCE[0]}")/resolve-shared-scripts-dependency.bash"

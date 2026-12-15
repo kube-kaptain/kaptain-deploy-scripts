@@ -13,6 +13,8 @@ setup() {
   tree="${TEST_RUN_BASE}/work/manifests"
   mkdir -p "${tree}"
   audit_log="${TEST_RUN_BASE}/work/audit/checksum-secrets/checksum-secrets.log"
+  # The dir a build puts its content data ConfigMaps in
+  content_data="${tree}/kaptain-environment-content-data"
   # Set in the image by the build
   export RESOURCE_CHECKSUM_LENGTH=5
 }
@@ -78,6 +80,58 @@ YAML
 
 name_in() {
   yq '.metadata.name' "$1"
+}
+
+# The content data as a build leaves it when the deploy is to name its parts:
+# the index, and one part that lists a Secret
+#   write_content_data <dir> <the Secret's name as the part lists it>
+write_content_data() {
+  local dir="$1"
+  local secret="$2"
+  mkdir -p "${dir}"
+  cat > "${dir}/kaptain-environment-content-data.yaml" << 'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kaptain-environment-content-data
+  namespace: my-env
+  labels:
+    kaptain.org/role: "kaptain-environment-content-data"
+data:
+  content-data.yaml: |
+    apiVersion: kaptain.org/environment-content-data-index/1.1
+    kind: environment
+    name: my-env
+    version: "1.0.0"
+    parts:
+      - kaptain-environment-content-data-1-configmap-checksum
+YAML
+  cat > "${dir}/kaptain-environment-content-data-1.yaml" << YAML
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kaptain-environment-content-data-1-configmap-checksum
+  namespace: my-env
+  labels:
+    kaptain.org/role: "kaptain-environment-content-data-part"
+immutable: true
+data:
+  content-data.yaml: |
+    apiVersion: kaptain.org/environment-content-data-part/1.1
+    part: 1
+    children:
+      - name: my-app
+        kind: app
+        resources:
+          - kind: Secret
+            name: ${secret}
+            sourcePath: my-app/secret.template.yaml
+YAML
+}
+
+# The names the index lists its parts under
+parts_in_index() {
+  yq '.data."content-data.yaml"' "$1/kaptain-environment-content-data.yaml" | yq '.parts[]'
 }
 
 # Nothing to do
@@ -347,7 +401,7 @@ YAML
 
   run checksum-secrets
   [ "$status" -eq 69 ]
-  grep -qxF "ERROR: Only Secrets get their checksum names at deploy time. These still carry a checksum marker that the build should have replaced:" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -qxF "ERROR: Only Secrets and the content data parts get their checksum names at deploy time. These still carry a checksum marker that the build should have replaced:" "${TEST_RUN_BASE}/work/notifications.log"
   grep -qxF "  configmap.yaml: ConfigMap my-app-configmap-checksum" "${TEST_RUN_BASE}/work/notifications.log"
   grep -qxF "  jobs/job-migrate.yaml: Job my-app-migrate-job-checksum" "${TEST_RUN_BASE}/work/notifications.log"
   run grep -F "secret.yaml" "${TEST_RUN_BASE}/work/notifications.log"
@@ -366,6 +420,102 @@ YAML
   run checksum-secrets
   [ "$status" -eq 69 ]
   grep -qxF "  configmap.yaml: ConfigMap my-app-configmap-checksum" "${TEST_RUN_BASE}/work/notifications.log"
+}
+
+# The content data parts
+
+@test "checksum-secrets names a content data part after the Secret it lists, with the Secret's name in it, and the index lists the part by its name" {
+  write_secret "${tree}/my-app/secret.yaml" "my-app-secret-checksum"
+  write_content_data "${content_data}" "my-app-secret-checksum"
+
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+
+  local secret part
+  secret=$(name_in "${tree}/my-app/secret.yaml")
+  part=$(name_in "${content_data}/kaptain-environment-content-data-1.yaml")
+  [[ "${secret}" =~ ^my-app-[a-z2-7]{5}$ ]]
+  [[ "${part}" =~ ^kaptain-environment-content-data-1-[a-z2-7]{5}$ ]]
+  # The part lists the Secret by the name it now has, and is as it was besides
+  grep -qxF "            name: ${secret}" "${content_data}/kaptain-environment-content-data-1.yaml"
+  [ "$(yq '.immutable' "${content_data}/kaptain-environment-content-data-1.yaml")" = "true" ]
+  # The index, which is named for nothing, lists the part by its name
+  [ "$(name_in "${content_data}/kaptain-environment-content-data.yaml")" = "kaptain-environment-content-data" ]
+  [ "$(parts_in_index "${content_data}")" = "${part}" ]
+  run grep -rF -- "-checksum" "${tree}"
+  [ "$status" -eq 1 ]
+
+  grep -qF "Gave 1 Secret(s) and 1 content data part(s) their checksum names:" "${TEST_RUN_BASE}/work/container.log"
+}
+
+@test "checksum-secrets names a content data part for the Secret names in it: a changed value is a new Secret, and so a new part" {
+  write_secret "${tree}/my-app/secret.yaml" "my-app-secret-checksum" "first-password"
+  write_content_data "${content_data}" "my-app-secret-checksum"
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+  local first_part
+  first_part=$(name_in "${content_data}/kaptain-environment-content-data-1.yaml")
+
+  # The same build's files again, with the same value and then another
+  rm -rf "${tree}" "${TEST_RUN_BASE}/work/audit"
+  write_secret "${tree}/my-app/secret.yaml" "my-app-secret-checksum" "first-password"
+  write_content_data "${content_data}" "my-app-secret-checksum"
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+  [ "$(name_in "${content_data}/kaptain-environment-content-data-1.yaml")" = "${first_part}" ]
+
+  # Only so if the part is named after the Secret: before, it would hold the
+  # marker both times and get the one name
+  rm -rf "${tree}" "${TEST_RUN_BASE}/work/audit"
+  write_secret "${tree}/my-app/secret.yaml" "my-app-secret-checksum" "second-password"
+  write_content_data "${content_data}" "my-app-secret-checksum"
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+  [ "$(name_in "${content_data}/kaptain-environment-content-data-1.yaml")" != "${first_part}" ]
+}
+
+@test "checksum-secrets names a content data part left for it even when no Secret is" {
+  write_secret "${tree}/my-app/secret.yaml" "my-app-secret"
+  write_content_data "${content_data}" "my-app-secret"
+
+  run checksum-secrets
+  [ "$status" -eq 0 ]
+  [[ "$(name_in "${content_data}/kaptain-environment-content-data-1.yaml")" =~ ^kaptain-environment-content-data-1-[a-z2-7]{5}$ ]]
+  [ "$(parts_in_index "${content_data}")" = "$(name_in "${content_data}/kaptain-environment-content-data-1.yaml")" ]
+  grep -qF "Gave 0 Secret(s) and 1 content data part(s) their checksum names:" "${TEST_RUN_BASE}/work/container.log"
+}
+
+@test "checksum-secrets still fails on a ConfigMap's marker that is not a content data part's, and names nothing" {
+  write_secret "${tree}/my-app/secret.yaml" "my-app-secret-checksum"
+  write_content_data "${content_data}" "my-app-secret-checksum"
+  cat > "${tree}/my-app/configmap.yaml" << 'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kaptain-environment-content-data-extra-configmap-checksum
+YAML
+  cp -R "${tree}" "${TEST_RUN_BASE}/before"
+
+  run checksum-secrets
+  [ "$status" -eq 69 ]
+  grep -qxF "  my-app/configmap.yaml: ConfigMap kaptain-environment-content-data-extra-configmap-checksum" "${TEST_RUN_BASE}/work/notifications.log"
+  run grep -F "kaptain-environment-content-data-1.yaml" "${TEST_RUN_BASE}/work/notifications.log"
+  [ "$status" -eq 1 ]
+  diff -r "${TEST_RUN_BASE}/before" "${tree}"
+}
+
+@test "checksum-secrets fails on a content data part that is not in the content data dir, and names nothing" {
+  write_secret "${tree}/my-app/secret.yaml" "my-app-secret-checksum"
+  # Loose at the top of the set, and a dir down inside the right one
+  write_content_data "${tree}" "my-app-secret-checksum"
+  write_content_data "${content_data}/deeper" "my-app-secret-checksum"
+  cp -R "${tree}" "${TEST_RUN_BASE}/before"
+
+  run checksum-secrets
+  [ "$status" -eq 69 ]
+  grep -qxF "  kaptain-environment-content-data-1.yaml: ConfigMap kaptain-environment-content-data-1-configmap-checksum" "${TEST_RUN_BASE}/work/notifications.log"
+  grep -qxF "  kaptain-environment-content-data/deeper/kaptain-environment-content-data-1.yaml: ConfigMap kaptain-environment-content-data-1-configmap-checksum" "${TEST_RUN_BASE}/work/notifications.log"
+  diff -r "${TEST_RUN_BASE}/before" "${tree}"
 }
 
 @test "checksum-secrets fails when two Secrets in the tree carry the same marked name" {
